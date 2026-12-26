@@ -14,13 +14,10 @@ features_always_increment_minor = true
 # release-plz's default version detection asks crates.io for the current
 # released version — for an unpublished crate that never resolves past the
 # first release (see saola-panel's own note and saola-theme commit
-# 957ee68). This crate has no git-dependency-on-an-unpublished-sibling
-# complication the panel's `git_only = true` workaround exists for (no
-# saola-theme dependency at all — this daemon has no UI), so plain
-# crates.io-less detection is fine once this repo's CI is wired the same
-# way the panel's release-pr job is (checking out the latest tag and
-# passing it as `--registry-manifest-path`). Until CI exists, `release-plz`
-# invocations are local/manual per this crate's current stage.
+# 957ee68). `git_only = true` does not help: it runs `cargo package`, which
+# refuses this crate's git dependency on the unpublished `midgard-config`.
+# So the release-pr CI job checks out the latest tag and passes it as
+# `--registry-manifest-path`, as the panel's does.
 semver_check = false
 # Only these commits open a release PR. Without this, a push of nothing but
 # chore, docs or ci commits proposes a patch release with an empty changelog.

@@ -302,6 +302,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "midgard-config"
+version = "2.4.1"
+source = "git+https://github.com/JorDunn/libmidgard?tag=libmidgard-v2.4.1#f0977a2f650cd84ddb0ac6b33293ecc940b753cc"
+dependencies = [
+ "midgard-theme",
+ "serde",
+ "thiserror",
+ "toml",
+]
+
+[[package]]
+name = "midgard-theme"
+version = "2.4.1"
+source = "git+https://github.com/JorDunn/libmidgard?tag=libmidgard-v2.4.1#f0977a2f650cd84ddb0ac6b33293ecc940b753cc"
+dependencies = [
+ "serde",
+ "thiserror",
+ "toml",
+]
+
+[[package]]
 name = "mio"
 version = "1.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -566,6 +587,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "thiserror"
+version = "2.0.24"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c21300cb2a837045128c2d4c73955e9e85128ad08d789c1b41c24ee1b116d8d6"
+dependencies = [
+ "thiserror-impl",
+]
+
+[[package]]
+name = "thiserror-impl"
+version = "2.0.24"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a34eeede7ab47a68da2c8682932c532f95f05d48040854615b1abea0beb3f2a1"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.3",
+]
+
+[[package]]
 name = "thread_local"
 version = "1.1.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -761,8 +802,10 @@ checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 name = "vordr"
 version = "0.3.1"
 dependencies = [
+ "midgard-config",
+ "midgard-theme",
+ "serde",
  "tokio",
- "toml",
  "tracing",
  "tracing-subscriber",
  "wayland-client",
