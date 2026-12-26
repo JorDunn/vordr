@@ -33,7 +33,13 @@ license=('MIT OR Apache-2.0')
 #   polkit — logind asks it whether a user may take the sleep inhibitor.
 #     Without it the request is refused, and the machine can go to sleep
 #     before the screen locks. No other dependency here pulls it in.
-depends=('gcc-libs' 'glibc' 'gleipnir' 'niri' 'polkit')
+#   xdg-desktop-portal-gtk — answers the file dialog, access and notification
+#     portals in the routing file below. The GNOME backend is optional: it is a
+#     lot of software, and only screen sharing needs it.
+depends=('gcc-libs' 'glibc' 'gleipnir' 'niri' 'polkit' 'xdg-desktop-portal-gtk')
+optdepends=('xdg-desktop-portal-gnome: screen sharing')
+# An edit to the portal routing survives an upgrade.
+backup=('etc/xdg/xdg-desktop-portal/niri-portals.conf')
 # git: midgard-config is a git dependency (pinned to a release tag in
 # Cargo.toml), so `cargo fetch` needs git.
 makedepends=('cargo' 'git')
@@ -86,6 +92,9 @@ package() {
   install -d "$pkgdir/usr/lib/systemd/user/graphical-session.target.wants"
   ln -s ../midgard-session.service \
     "$pkgdir/usr/lib/systemd/user/graphical-session.target.wants/midgard-session.service"
+  # niri owns the /usr/share copy of this name. /etc/xdg comes before it.
+  install -Dm644 contrib/portal/niri-portals.conf \
+    "$pkgdir/etc/xdg/xdg-desktop-portal/niri-portals.conf"
   install -Dm644 LICENSE-MIT "$pkgdir/usr/share/licenses/$pkgname/LICENSE-MIT"
   install -Dm644 LICENSE-APACHE "$pkgdir/usr/share/licenses/$pkgname/LICENSE-APACHE"
 }
