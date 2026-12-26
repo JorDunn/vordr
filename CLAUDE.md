@@ -11,8 +11,10 @@ Repo-layout conventions (`rust-toolchain.toml`, `rustfmt.toml`, dual MIT/Apache
 license) come from [saola-panel](https://github.com/JorDunn/saola-panel). Target
 compositor: **niri** (`ext-idle-notify-v1` for idle, logind for sleep/lock).
 
-**This daemon has no UI and, uniquely among Saola components, no `saola-theme`
-dependency** — it never draws anything. Full context and the decisions behind this
+**This daemon has no UI and, uniquely among Saola components, no `libmidgard`
+(formerly `saola-theme`) dependency** — it never draws anything. From that
+repository it uses only `midgard-config` and `midgard-theme`, which read the shared
+settings file and pull in no iced. Full context and the decisions behind this
 crate live in this repo's `PLAN.md` — its **Architecture** section is binding and
 every stage subagent must read it before making changes; this file is the second
 required read.
@@ -41,7 +43,7 @@ lockscreen's layout:
 ```
 src/
 ├── main.rs                 # tokio event loop: wires modules, owns shutdown
-├── config.rs                # session.toml: timeouts, locker command, toggles
+├── config.rs                # [session] in config.toml: timeouts, locker command, toggles
 └── modules/
     ├── mod.rs
     ├── sleep.rs              # Stage 4 — logind: inhibitor, PrepareForSleep, Lock signal
@@ -196,19 +198,15 @@ dropped connection or a wrong shell cannot suspend the host:
     directly (not just read off docs): with those features, the types resolve at
     `wayland_protocols::ext::idle_notify::v1::client::{ext_idle_notifier_v1::
     ExtIdleNotifierV1, ext_idle_notification_v1::ExtIdleNotificationV1}`.
-  - **`toml = "0.9"` (2026-09-07 amendment — replaces Stage 1's `kdl = "6.7.1"`).**
-    Stage 1 picked KDL to match the siblings, and that was right then. The family
-    has since moved to TOML — `saola-capture` first (2026-08-08), then
-    `saola-greeter` (13137ec, 2026-09-07) and `saola-notifications`, with
-    `saola-panel` and `saola-lockscreen` migrating in parallel — so the same
-    "one config format across the family" argument now points at TOML. Pinned to
-    the `0.9` line, not the newer `1.x`, because every sibling is: this daemon
-    has no `saola-theme` dependency to unify with, so the pin buys one version
-    line across the family rather than a smaller tree here. The parse style does
-    not change: `toml::Table` is hand-walked (no serde derive), so one bad knob
-    warns by name and degrades alone — a derived deserializer would fail the
-    whole document at once, `lock-before-sleep` included, which the severity
-    order forbids. Not `toml_edit`: this module never writes the file.
+  - **Settings: `midgard-config` (2026-12-26 amendment — replaces the `toml = "0.9"`
+    this crate used for its own `session.toml`).** Every Midgard app reads one table of
+    the shared `config.toml`; ours is `[session]`. The crate owns the path rules and the
+    TOML parsing, so this repo has neither. The parse style does not change: the table
+    is hand-walked (a hand-written serde `Visitor`, no derive), so one bad knob warns by
+    name and degrades alone — a derived deserializer would fail the whole table at
+    once. `lock-before-sleep` is `true` on every path except a well-formed `false`,
+    which the severity order demands. `midgard-theme` is a direct dependency only for
+    `paths::config_dir`; its tag moves together with `midgard-config`'s.
   - **Logging: `tracing` + `tracing-subscriber`, not the siblings' `eprintln!`.**
     Both siblings are interactive iced apps with someone watching the screen, where
     a bare `eprintln!` is one line among others a person just saw happen. This is a
@@ -218,4 +216,4 @@ dropped connection or a wrong shell cannot suspend the host:
     `tracing-subscriber`'s `fmt` layer writes to stderr (systemd already journals
     that for every unit — no `tracing-journald` direct-socket dependency needed);
     `env-filter` gives `RUST_LOG`-driven verbosity without a recompile.
-  - **No `iced`, no `saola-theme`** — this crate has no UI (Architecture, above).
+  - **No `iced`, no `libmidgard`** — this crate has no UI (Architecture, above).
