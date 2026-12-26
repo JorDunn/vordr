@@ -75,6 +75,9 @@ install -Dm644 contrib/systemd/midgard-session.service \
     ~/.config/systemd/user/midgard-session.service
 ```
 
+A manual install also needs the portal routing file: see
+[Screen sharing and file dialogs](#screen-sharing-and-file-dialogs).
+
 If you installed the binary somewhere other than `~/.local/bin` (which must
 be on the `PATH` the user manager sees), edit `ExecStart=` in the copied
 unit file to match — the unit as shipped in this repo points at
@@ -133,6 +136,71 @@ steps:
 The upshot: the manual sections above exist for hacking on this repo; end
 users of the Saola DE should only ever meet the package.
 
+## Screen sharing and file dialogs
+
+**Screen sharing does not work until `xdg-desktop-portal-gnome` is
+installed.** This covers video calls, OBS and remote support. The GTK backend,
+which the package depends on, cannot share a screen. The GNOME backend is
+optional because it is a lot of GNOME software, and it also installs Nautilus:
+
+```bash
+sudo pacman -S --asdeps xdg-desktop-portal-gnome
+```
+
+Log out and in again afterwards. With Nautilus installed, "show in folder"
+opens Nautilus when no other file manager is running.
+
+The package installs
+[`/etc/xdg/xdg-desktop-portal/niri-portals.conf`](contrib/portal/niri-portals.conf),
+which decides which portal backend answers each request:
+
+| Request | Answered by |
+|---|---|
+| File dialog | GTK |
+| Access, notification | GTK |
+| Secret | `gnome-keyring`, when installed |
+| Screen sharing and all others | GNOME when installed, otherwise GTK where it can |
+
+The file takes precedence over niri's own file in
+`/usr/share/xdg-desktop-portal/`, and it keeps niri's entries. `/etc/xdg` also
+comes before `/etc/xdg-desktop-portal/`, so its `default=` line wins over an
+administrator's file there.
+
+`xdg-desktop-portal` reads one file from each configuration directory and goes
+through them, highest first, for each request until one names a backend it can
+use. To change the routing for one user, create or edit
+`~/.config/xdg-desktop-portal/niri-portals.conf` with only the lines you
+change, under a `[preferred]` header. For example, this gives you the GNOME
+file dialog:
+
+```ini
+[preferred]
+org.freedesktop.impl.portal.FileChooser=gnome;
+```
+
+Then restart the portal:
+
+```bash
+systemctl --user restart xdg-desktop-portal
+```
+
+Deleting a line does not remove that setting, because a lower file still
+supplies it. A `default=` line in your file is tried before the lines for
+single requests in the lower files.
+
+A manual install does not add the routing file, and needs
+`xdg-desktop-portal-gtk` installed. From the repository, copy the file to your
+own configuration and restart the portal:
+
+```bash
+mkdir -p ~/.config/xdg-desktop-portal
+cp --update=none contrib/portal/niri-portals.conf ~/.config/xdg-desktop-portal/
+systemctl --user restart xdg-desktop-portal
+```
+
+The copy does not overwrite an existing file. If you already have one, add the
+lines from `contrib/portal/niri-portals.conf` to it by hand.
+
 ## Upgrading from saola-session
 
 This daemon was called `saola-session`. It is now `vordr`, with the alias
@@ -141,9 +209,10 @@ started as `midgard-lockscreen`.
 
 - **Install `gleipnir` and `vordr` together, in one transaction.** With only
   one of the two renamed, the machine may not lock.
-- If `~/.config/saola/session.toml` has a `locker` setting that names
-  `saola-lockscreen`, change it to `midgard-lockscreen`. The app does not
-  read old names.
+- The settings moved to the shared Midgard `config.toml`: see
+  [Moving an old `session.toml`](#moving-an-old-sessiontoml). If your
+  `locker` setting names `saola-lockscreen`, change it to
+  `midgard-lockscreen`. The app does not read old names.
 - The systemd user unit is now `midgard-session.service`.
   - A package install is started by the package's own symlink in
     `graphical-session.target.wants`. You do not need to enable it.
@@ -173,58 +242,78 @@ started as `midgard-lockscreen`.
   systemd-inhibit --list   # expect a row with WHO=vordr
   ```
 
-## Configuration — `~/.config/saola/session.toml`
+## Configuration — `[session]` in `~/.config/midgard/config.toml`
 
-Entirely optional; every knob has a built-in default; the file is read once
-at startup (no live reload — a `systemctl --user restart` is cheap enough
-that live-reload isn't worth the complexity). The daemon looks in
-`$SAOLA_CONFIG_DIR`, then `$XDG_CONFIG_HOME/saola`, then `~/.config/saola`,
-in that order (an empty environment variable is treated as unset, same as
-the XDG spec's own rule). This is the same TOML format and the same search
-order as the other Saola components.
+All Midgard apps share one settings file, and each app has its own table in
+it. This daemon reads `[session]`. The table is entirely optional; every knob
+has a built-in default; the file is read once at startup (no live reload — a
+`systemctl --user restart` is cheap enough that live-reload isn't worth the
+complexity).
+
+The daemon reads the first of these files that exists. It does not merge them:
+
+1. `config.toml` in the Midgard config folder: `$MIDGARD_CONFIG_DIR`, else
+   `$XDG_CONFIG_HOME/midgard`, else `~/.config/midgard`. An empty environment
+   variable is treated as unset.
+2. `midgard/config.toml` in each folder of `$XDG_CONFIG_DIRS` (default
+   `/etc/xdg`).
 
 ```toml
-# ~/.config/saola/session.toml — every key optional; omit the file for defaults.
+# ~/.config/midgard/config.toml — every key is optional.
+[session]
 locker = "midgard-lockscreen" # default; any command to spawn — no shell, plain argv
 lock-before-sleep = true      # default
 
-[idle]
+[session.idle]
 lock-after-secs = 300         # whole seconds; omit to disable the idle lock
 power-off-after-secs = 600    # whole seconds; omit to disable output power-off
 ```
 
-Keep the two top-level keys **above** the `[idle]` header. In TOML, each key
-that comes after a table header is part of that table. A `lock-before-sleep`
-below `[idle]` is thus `idle.lock-before-sleep`, a key the daemon ignores.
+In TOML, each key belongs to the table header above it. A `lock-before-sleep`
+below `[session.idle]`, or above `[session]`, is a key the daemon ignores.
 
 | Knob | Default | Notes |
 |---|---|---|
-| `idle.lock-after-secs` | disabled | Idle timeout before the daemon spawns the locker, in whole seconds. Absent means the idle lock is **disabled**, not "some fallback timeout" — the daemon does not even open a Wayland connection if both `[idle]` timeouts are absent. |
-| `idle.power-off-after-secs` | disabled | Same value form as `lock-after-secs`, and an independent timeout: one does not imply or disable the other. Runs `niri msg action power-off-monitors` on expiry. |
-| `locker` | `"midgard-lockscreen"` | The command spawned for every lock trigger (idle timeout, before-sleep, `loginctl lock-session`) — one spawn implementation, reused by all three. Resolved via `$PATH` at spawn time like any bare command. Split on whitespace only — no shell, no quoting, so a locker path that contains spaces is not expressible; this is deliberate (Architecture: a config file must not become a code-execution surface). |
-| `lock-before-sleep` | `true` | Whether the before-sleep module spawns the locker on `PrepareForSleep`/`Lock` at all. |
+| `session.idle.lock-after-secs` | disabled | Idle timeout before the daemon spawns the locker, in whole seconds. Absent means the idle lock is **disabled**, not "some fallback timeout" — the daemon does not even open a Wayland connection if both `[session.idle]` timeouts are absent. |
+| `session.idle.power-off-after-secs` | disabled | Same value form as `lock-after-secs`, and an independent timeout: one does not imply or disable the other. Runs `niri msg action power-off-monitors` on expiry. |
+| `session.locker` | `"midgard-lockscreen"` | The command spawned for every lock trigger (idle timeout, before-sleep, `loginctl lock-session`) — one spawn implementation, reused by all three. Resolved via `$PATH` at spawn time like any bare command. Split on whitespace only — no shell, no quoting, so a locker path that contains spaces is not expressible; this is deliberate (Architecture: a config file must not become a code-execution surface). |
+| `session.lock-before-sleep` | `true` | Whether the before-sleep module spawns the locker on `PrepareForSleep`/`Lock` at all. |
 
 **Resilience rule, stated once because it matters more than the schema
 itself:** no malformed config can ever silence before-sleep locking. A
 missing file, an unparseable document, or a single bad knob all fall back to
-`lock_before_sleep: true` — never `false`. A bad config can silence
+`lock-before-sleep = true` — never `false`. A bad config can silence
 idle-lock (which is opt-in and defaults to disabled anyway) but never the
 before-sleep concern, per the severity order above.
 
-### Migrating from `session.kdl`
+One bad value gets a warning that names it, and only that setting falls back
+to its default. A syntax error anywhere in `config.toml`, also in another
+app's table, makes the whole file unreadable: the daemon then warns with the
+file and the line, and uses the defaults for every setting.
 
-Version 0.1.0 and before used `~/.config/saola/session.kdl`. Each key keeps
-its name in `session.toml`. There is one difference. The two idle timeouts
-are in **seconds**, and their names include `-secs`. The unit is in the name
-to make the change easy to see. In KDL, `lock-after 5` was five minutes. In
-TOML, the same timeout is `lock-after-secs = 300`. The daemon no longer
-accepts the `"30s"` and `"5m"` string forms — give the seconds as an integer.
-A boolean is `true` or `false`, not KDL's `#true` or `#false`.
+### Moving an old `session.toml`
 
-If the daemon finds a `session.kdl` but no `session.toml`, the daemon writes
-one warning to the journal. The warning names the two paths. The daemon then
-starts with its defaults. The daemon does not read the KDL file. Delete that
-file after you copy its settings.
+Versions up to 0.3.1 read `~/.config/saola/session.toml` (or `session.toml` in
+`$SAOLA_CONFIG_DIR` or `$XDG_CONFIG_HOME/saola`). That file is no longer read,
+and the daemon does not move it for you. Until you do, the idle lock is off
+and the screen locks before sleep. To move the settings by hand:
+
+1. Open `~/.config/midgard/config.toml`, or make it if it does not exist.
+2. Add a `[session]` header, and below it copy `locker` and
+   `lock-before-sleep` from the old file.
+3. Copy the old `[idle]` table below that, and change its header to
+   `[session.idle]`. The keys and their values stay the same.
+4. Run `vordr --check-config` and check that it prints your settings.
+5. Delete the old file, then restart the daemon:
+   `systemctl --user restart midgard-session.service`.
+
+If the old file exists and `config.toml` has no `[session]` table, the daemon
+writes one warning to the journal that names both files.
+
+Version 0.1.0 and before used `session.kdl`, and the same warning appears for
+that file. Its idle timeouts were in minutes and are now in **seconds**: KDL's
+`lock-after 5` is `lock-after-secs = 300`. The `"30s"` and `"5m"` string forms
+are gone, and a boolean is `true` or `false`, not `#true` or `#false`.
 
 ### Validating a config edit — `--check-config`
 
@@ -232,13 +321,14 @@ file after you copy its settings.
 vordr --check-config
 ```
 
-Loads `session.toml` through the exact same loader the real daemon uses and
+Loads the `[session]` table through the exact same loader the real daemon uses and
 prints the resolved, effective config — including every per-knob fallback —
 then exits. Any problem in the file (an unparseable document, a bad
 `locker`, a `lock-after-secs` that isn't a positive whole number of seconds)
-is printed as a warning on stderr before the config, so a bad edit shows up
-as an explicit complaint rather than a silently-defaulted value you have to
-infer. Set `RUST_LOG=debug` for more
+is printed as a warning before the config, so a bad edit shows up as an
+explicit complaint rather than a silently-defaulted value you have to infer.
+To try a file without touching your own, set `MIDGARD_CONFIG_DIR` to a folder
+that holds a `config.toml`. Set `RUST_LOG=debug` for more
 detail; `RUST_LOG` unset defaults `--check-config` to `warn`-level output
 (quieter than the real daemon's `info` default, since this is a
 human-facing command meant to show only the config plus its complaints).
@@ -273,7 +363,7 @@ systemctl --user daemon-reload
 # 3. If you ever added the recommended swayidle spawn-at-startup line,
 #    remove it from ~/.config/niri/config.kdl:
 #      spawn-at-startup "swayidle" "-w" "timeout" "300" "saola-lockscreen"
-# vordr's own idle.lock-after-secs (session.toml, above) replaces it —
+# vordr's own session.idle.lock-after-secs (config.toml, above) replaces it —
 # swayidle itself can stay installed or be removed, your call; this daemon
 # doesn't care either way, it just stops needing swayidle for locking.
 ```
@@ -374,8 +464,8 @@ repo) applies it there.
       > ~/.config/environment.d/50-local-bin.conf
   ```
 
-  The narrow alternative is an absolute path in `session.toml`
-  (`locker "/home/jordan/.local/bin/midgard-lockscreen"`), but fixing the
+  The narrow alternative is an absolute path in `[session]`
+  (`locker = "/home/jordan/.local/bin/midgard-lockscreen"`), but fixing the
   user manager's `PATH` also covers every other user unit that shells out
   to something in `~/.local/bin`.
 - **A killed/crashed locker is not automatically re-spawned mid-session.**
@@ -446,7 +536,7 @@ running this sequence; everything upstream of it is read-only or unit-tested.
    `WHY=Lock the session before sleep`. If this is empty, check
    `journalctl --user -u midgard-session -p warning` — either logind was
    unreachable at startup (should self-heal within `RECONNECT_INTERVAL`,
-   30s) or `lock-before-sleep = false` is set in `session.toml`.
+   30s) or `lock-before-sleep = false` is set in `[session]`.
 
 3. **`loginctl lock-session`** — proves the `Lock` signal path and, per the
    known-limitations note above, must be checked with the daemon running
@@ -469,8 +559,8 @@ running this sequence; everything upstream of it is read-only or unit-tested.
    sleep path:
 
    ```bash
-   # Temporarily, in ~/.config/saola/session.toml:
-   #   [idle]
+   # Temporarily, in ~/.config/midgard/config.toml:
+   #   [session.idle]
    #   lock-after-secs = 20
    systemctl --user restart midgard-session.service
    ```
@@ -478,7 +568,7 @@ running this sequence; everything upstream of it is read-only or unit-tested.
    Stop touching the keyboard/mouse for 20 seconds. Expect the locker to
    spawn and lock the screen; unlock, wait past the timeout again with no
    activity, and confirm it fires again (the re-arm-on-`Resumed` behavior).
-   Revert `session.toml` and restart the unit when done.
+   Revert `config.toml` and restart the unit when done.
 
 5. **Only after 1–4 all pass**, the real suspend/resume round trip — the one
    step this whole plan has deliberately never performed:
@@ -514,9 +604,9 @@ any future release on real hardware.
   repo's layout conventions (`rust-toolchain.toml`, `rustfmt.toml`, the dual
   MIT/Apache license, `release-plz.toml`/`CHANGELOG.md` setup) and its own
   `contrib/systemd/saola-panel.service` as this daemon's unit-file template.
-- [saola-theme](https://github.com/JorDunn/saola-theme) — the design system
-  every other Saola component depends on. This daemon has no UI and,
-  uniquely among Saola components, no dependency on it.
+- [libmidgard](https://github.com/JorDunn/libmidgard) — the design system
+  every other Saola component depends on. This daemon has no UI and uses only
+  the crates there that find and read the shared `config.toml`.
 
 ## License
 
