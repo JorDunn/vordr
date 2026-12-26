@@ -133,6 +133,47 @@ steps:
 The upshot: the manual sections above exist for hacking on this repo; end
 users of the Saola DE should only ever meet the package.
 
+## Screen sharing and file dialogs
+
+**Screen sharing does not work until `xdg-desktop-portal-gnome` is
+installed.** This covers video calls, OBS and remote support. The GTK backend,
+which the package depends on, cannot share a screen. The GNOME backend is
+optional because it is a lot of GNOME software, and it also installs Nautilus:
+
+```bash
+sudo pacman -S --asdeps xdg-desktop-portal-gnome
+```
+
+Log out and in again afterwards. With Nautilus installed, "show in folder"
+opens Nautilus when no other file manager is running.
+
+The package installs
+[`/etc/xdg/xdg-desktop-portal/niri-portals.conf`](contrib/portal/niri-portals.conf),
+which decides which portal backend answers each request:
+
+| Request | Answered by |
+|---|---|
+| File dialog | GTK |
+| Access, notification | GTK |
+| Secret | `gnome-keyring`, when installed |
+| Screen sharing and all others | GNOME when installed, otherwise GTK where it can |
+
+The file is used instead of niri's own file in
+`/usr/share/xdg-desktop-portal/`, and it keeps niri's entries.
+
+To change the routing for one user, copy the file and edit the copy. Only the
+first file found is read, so keep the lines you do not change:
+
+```bash
+mkdir -p ~/.config/xdg-desktop-portal
+cp /etc/xdg/xdg-desktop-portal/niri-portals.conf ~/.config/xdg-desktop-portal/
+systemctl --user restart xdg-desktop-portal
+```
+
+A manual install does not add the routing file. Copy
+`contrib/portal/niri-portals.conf` to the same user directory, and install
+`xdg-desktop-portal-gtk`.
+
 ## Upgrading from saola-session
 
 This daemon was called `saola-session`. It is now `vordr`, with the alias
