@@ -1,137 +1,96 @@
-//! `~/.config/saola/session.toml` — idle timeouts, the locker command, and
-//! the before-sleep-lock toggle.
+//! The `[session]` table of the shared `config.toml` — idle timeouts, the
+//! locker command, and the before-sleep-lock toggle.
 //!
-//! # Why TOML, and why walked by hand (teaching note)
+//! # Who does what (teaching note)
 //!
-//! **2026-09-07**: this module was KDL through 0.1.0. The Saola family moved
-//! its user-facing config files to TOML — `saola-capture` first (2026-08-08),
-//! then `saola-greeter` and `saola-notifications`, with the panel and the
-//! lockscreen migrating alongside this crate — so `session.toml` is what
-//! keeps this daemon's config the same shape as every other component's. See
-//! `Cargo.toml`'s dated dependency essay for the crate pick itself.
-//!
-//! The parse style does **not** change with the format. [`toml::Table`] is
-//! walked explicitly here — `table.get("locker")`, `.as_str()`, … — instead
-//! of deriving `serde::Deserialize` on [`SessionConfig`], for the same two
-//! reasons the KDL version gave: a reader newer to Rust can trace an explicit
-//! walk line by line (CLAUDE.md's teaching-note rule), and a hand-written
-//! extractor can name exactly *which* knob was bad ("lock-before-sleep "yes"
-//! is not a boolean — using default true") where a one-shot "deserialize
-//! failed" cannot. `toml`'s default features do pull in `serde` internally
-//! (that is how `Table`/`Value` get their own `Deserialize` impls), but that
-//! is `toml` parsing into its own generic value tree, not this module
-//! deriving anything.
+//! All Midgard apps share one settings file, `~/.config/midgard/config.toml`,
+//! and each app owns one table in it. The `midgard-config` crate finds the
+//! file, parses it and picks our table out; it is the only place with rules
+//! about where the file is. This module says what the table *means*. The two
+//! meet in [`SessionTable`], which the crate fills in through serde's
+//! `Deserialize` trait.
 //!
 //! The file is entirely optional, every knob has a built-in default, and it
-//! is read **once at startup** — no live reload (Architecture / PLAN.md
-//! context: a daemon restart via `systemctl --user restart` is cheap enough
-//! that live-reload isn't worth the complexity).
+//! is read **once at startup** — no live reload (a daemon restart via
+//! `systemctl --user restart` is cheap enough that live-reload isn't worth
+//! the complexity).
 //!
 //! # Schema
 //!
 //! ```toml
-//! # ~/.config/saola/session.toml — every key optional; omit the file for defaults.
+//! # ~/.config/midgard/config.toml — every key optional.
+//! [session]
 //! locker = "midgard-lockscreen" # default; any command to spawn
 //! lock-before-sleep = true      # default
 //!
-//! [idle]
+//! [session.idle]
 //! lock-after-secs = 300         # whole seconds; omit to disable the idle lock
 //! power-off-after-secs = 600    # whole seconds; omit to disable output power-off
 //! ```
 //!
-//! **Key order matters in TOML, and only in one direction:** the bare
-//! top-level keys must come *before* the `[idle]` table header, because every
-//! key written after a table header belongs to that table. A
-//! `lock-before-sleep` written under `[idle]` is read as `idle.
-//! lock-before-sleep`, which this loader never looks at — it is an unknown
-//! key, silently ignored, and before-sleep locking quietly keeps its default.
-//! The sample above shows the order that works; the README's copy shows the
-//! same one.
-//!
-//! Unlike the lockscreen's `lockscreen { }` wrapper node, there is no outer
-//! `[session]` table: `session.toml` is already this daemon's own file, so
-//! `locker` and `lock-before-sleep` are bare top-level keys. `[idle]` is an
-//! ordinary sub-table, not a namespace envelope — it exists because the two
-//! idle timeouts really are one concern. Kebab-case survives the format
-//! change: TOML's bare-key grammar allows `-` alongside alphanumerics and
-//! `_`, so `lock-before-sleep` needs no quoting.
+//! A key belongs to the table header above it. A `lock-before-sleep` written
+//! under `[session.idle]` is an unknown key there: it is ignored, and
+//! before-sleep locking keeps its default (on).
 //!
 //! # Why `-secs` in the timeout key names
 //!
-//! The family's implemented precedent is a bare key with the unit only in the
-//! docs (`saola-capture`'s `delay`, the greeter's `failure-delay`). This
-//! daemon deliberately breaks that precedent, because the old KDL
-//! `lock-after` meant whole **minutes**. Reusing the bare name with a
-//! silently changed unit would turn a copied-over `lock-after = 5` into a
-//! five-*second* lock loop — a config that still parses, still looks right,
-//! and locks the screen every five seconds. The unit in the key name makes
-//! the change impossible to miss: `lock-after-secs = 5` reads as five
-//! seconds because it says so.
+//! The unit is in the name because the first config format of this daemon
+//! counted whole **minutes** under the bare name `lock-after`. Reusing that
+//! name with a silently changed unit would turn a copied-over `lock-after = 5`
+//! into a five-*second* lock loop. Seconds also let the nested-niri testing
+//! procedure (CLAUDE.md) use timeouts below a minute.
 //!
-//! Seconds rather than minutes is the second half of that choice: sub-minute
-//! timeouts are what the nested-niri live-testing procedure (CLAUDE.md) runs
-//! on, and the old KDL schema needed a whole second value form (`"30s"`,
-//! `"5m"` strings) just to express them. One integer unit removes the suffix
-//! parser entirely — there is no `"90s"` form any more, in either direction.
+//! # Why the table is walked by hand
 //!
-//! # Resilience rules (binding — mirrors the siblings' loaders, stricter
-//! consequence)
+//! `#[derive(Deserialize)]` stops at the first value that doesn't fit, and
+//! `midgard-config` then has nothing but the defaults to give: one typo in a
+//! timeout would also throw away `locker`. So [`SessionTable`] visits the
+//! table key by key, and [`Field`] keeps a value that doesn't fit as an error
+//! message beside its key instead of failing the whole table.
+//!
+//! # Resilience rules (binding)
 //!
 //! A daemon whose whole job is keeping the session locked must never let a
-//! config typo turn that job off — Architecture's failure severity order
+//! config typo turn that job off — the failure severity order in CLAUDE.md
 //! ranks "machine suspends or idles with the session unlocked/exposed" as
-//! the single worst outcome, above "spurious lock" or even "suspend
-//! blocked". A bad config file must never land on the unlocked side of that
-//! ranking:
+//! the single worst outcome:
 //!
-//! - **No file at all** → [`SessionConfig::default`], silently. The
-//!   expected case for anyone who hasn't written a `session.toml` yet — and
-//!   note the default is `lock_before_sleep: true`, so "no config" already
-//!   means "before-sleep locking is on". The one exception to the silence is
-//!   a leftover `session.kdl` sitting where the TOML file would go: see
-//!   [`warn_if_stale_kdl_sibling`].
-//! - **File present but not valid TOML** ("garbage") → one `tracing::warn!`
-//!   naming the file and the parse error, then the whole config falls back
-//!   to [`SessionConfig::default`] — not a partial merge (same reasoning as
-//!   every sibling loader: a document that doesn't even parse gives this
-//!   module nothing safe to partially trust). Falling back to the default
-//!   still means `lock_before_sleep: true` — a garbage file can silence
-//!   idle-lock (which defaults to disabled anyway) but can never silence
-//!   before-sleep locking.
-//! - **File parses, but a single knob's value is nonsense** (a
-//!   `lock-before-sleep` that isn't a bool, a `lock-after-secs` that isn't a
-//!   positive integer, an empty `locker` string) → warn on that one knob,
-//!   keep the rest of the document, and default just that knob. Critically,
-//!   `lock-before-sleep`'s per-knob default is `true`, exactly like the
-//!   whole-document default — there is no code path, bad-document or
-//!   bad-knob, that resolves this field to `false` other than an explicit,
-//!   well-formed `lock-before-sleep = false` in the file.
-//! - **Unknown keys** → silently ignored, at the top level and inside
-//!   `[idle]` alike. This loader only ever asks for the keys it knows; it
-//!   never enumerates the table, so a stray key costs nothing and a future
-//!   knob can be added without an older daemon complaining about it.
+//! - **No file, or no `[session]` in it** → [`SessionConfig::default`],
+//!   silently. The one exception to the silence is a leftover settings file
+//!   from before the shared one: see [`leftover_file_warning`].
+//! - **A file that cannot be read or is not valid TOML, or a `session` that is
+//!   not a table** → one warning that names the file, then the defaults for
+//!   everything. A broken file can silence the idle lock (which is off by
+//!   default anyway) but never before-sleep locking.
+//! - **One bad value** → a warning that names the key, and only that setting
+//!   gets its default.
+//! - **Unknown keys** → silently ignored, so a future knob can be added
+//!   without an older daemon complaining about it.
 //!
-//! Every one of these paths is unit-tested below.
+//! No path resolves `lock-before-sleep` to `false` other than an explicit,
+//! well-formed `lock-before-sleep = false` in `[session]`.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use toml::Table;
+use midgard_config::Config;
+use serde::de::{Deserialize, Deserializer, IgnoredAny, MapAccess, Visitor};
 
-/// The fixed file name every resolved config directory is joined with.
-const FILE_NAME: &str = "session.toml";
+/// The table in `config.toml` that belongs to this daemon.
+const TABLE: &str = "session";
 
-/// The pre-0.1.0 file name, kept only so [`warn_if_stale_kdl_sibling`] can
-/// recognize a config nobody has ported yet. Nothing ever parses it.
-const STALE_FILE_NAME: &str = "session.kdl";
+/// The files this daemon read before the shared `config.toml`, newest first.
+/// Nothing ever parses them; see [`leftover_file_warning`].
+const OLD_FILE_NAMES: [&str; 2] = ["session.toml", "session.kdl"];
 
 /// `locker`'s default value — see the module doc comment's schema section.
 const DEFAULT_LOCKER: &str = "midgard-lockscreen";
 
-/// The whole of `session.toml`, resolved to typed values — loaded once at
-/// boot (`SessionConfig::load`, called from `main.rs`) and never re-read
+/// The whole of `[session]`, resolved to typed values — loaded once at boot
+/// (`SessionConfig::load`, called from `main.rs`) and never re-read
 /// (module doc comment: no live reload).
 ///
 /// Derives `Debug`/`PartialEq` for the same two reasons the siblings'
@@ -141,7 +100,7 @@ const DEFAULT_LOCKER: &str = "midgard-lockscreen";
 /// warnings`'s dead-code lint is concerned.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionConfig {
-    /// The `[idle]` table — see [`IdleConfig`].
+    /// The `[session.idle]` table — see [`IdleConfig`].
     pub idle: IdleConfig,
     /// `locker = "command"` — see the module doc comment's schema section.
     /// Never empty: an empty or absent value resolves to
@@ -163,7 +122,7 @@ impl Default for SessionConfig {
     }
 }
 
-/// The `[idle]` table's two independently-optional timeouts, resolved to
+/// The `[session.idle]` table's two independently-optional timeouts, resolved to
 /// [`Duration`]s. The on-disk keys carry a `-secs` suffix (module doc
 /// comment: the unit is in the name on purpose); the Rust fields do not,
 /// because a [`Duration`] already carries its own unit. `None` means "this
@@ -181,600 +140,571 @@ pub struct IdleConfig {
     pub power_off_after: Option<Duration>,
 }
 
-/// A document that failed to parse as TOML at all — the "garbage file" case.
-/// Deliberately the only error this module has: once the document parses,
-/// every remaining problem (a bad knob value) is handled knob-by-knob with
-/// a warning, never by returning `Err` — see the module doc comment.
-#[derive(Debug)]
-pub struct ConfigError(toml::de::Error);
-
-impl fmt::Display for ConfigError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-
-impl std::error::Error for ConfigError {}
-
 impl SessionConfig {
     /// Load the config at boot. Never fails — see the module doc comment's
-    /// resilience rules; every error path warns (via `tracing::warn!`) and
-    /// returns a value, not a `Result`. Called exactly once, from
-    /// `main.rs`.
+    /// resilience rules; every problem is logged with `tracing::warn!` and
+    /// falls back to a default. Called exactly once, from `main.rs`.
     pub fn load() -> Self {
-        let Some(path) = resolve_path() else {
-            return Self::default();
+        let leftover = || {
+            leftover_file_warning(
+                &old_config_dir(
+                    std::env::var_os("SAOLA_CONFIG_DIR"),
+                    std::env::var_os("XDG_CONFIG_HOME"),
+                    std::env::var_os("HOME"),
+                )?,
+                &midgard_theme::paths::config_dir()?,
+            )
         };
-        Self::load_from(&path)
+        let (config, warnings) = Self::load_from(&Config::new(), leftover);
+        for warning in warnings {
+            tracing::warn!("{warning}");
+        }
+        config
     }
 
-    fn load_from(path: &Path) -> Self {
-        let contents = match std::fs::read_to_string(path) {
-            Ok(contents) => contents,
-            // Covers both "the file doesn't exist" (the common case) and
-            // any other I/O error (permissions, …) — both degrade to
-            // defaults, same as every sibling loader: an I/O error here is
-            // not "malformed TOML", so it does not get the parse failure's
-            // warning. The one thing worth a word is a leftover
-            // `session.kdl`, which is why the hint lives on exactly this
-            // branch and nowhere else.
-            Err(_) => {
-                warn_if_stale_kdl_sibling(path);
-                return Self::default();
-            }
-        };
-        match Self::parse(&contents) {
-            Ok(config) => config,
-            Err(err) => {
-                tracing::warn!(
-                    path = %path.display(),
-                    error = %err,
-                    "session.toml is not valid TOML — using defaults"
-                );
-                Self::default()
-            }
+    /// The testable core of [`Self::load`]: which file to read is an argument,
+    /// and the warnings are returned as values, because a test cannot easily
+    /// look at log lines. `leftover` runs only when there is no `[session]`.
+    fn load_from(file: &Config, leftover: impl FnOnce() -> Option<String>) -> (Self, Vec<String>) {
+        // Teaching note: asking for an `Option` keeps "there is no [session]"
+        // (`None`) apart from "[session] is there but empty" (`Some`).
+        let loaded = file.load::<Option<SessionTable>>(TABLE);
+        if let Some(error) = loaded.error {
+            // The error names the file and, for a mistake in it, the line.
+            let warning = format!("{error} — using the default session settings");
+            return (Self::default(), vec![warning]);
+        }
+        match loaded.settings {
+            Some(table) => table.resolve(),
+            None => (Self::default(), leftover().into_iter().collect()),
         }
     }
+}
 
-    /// Parse a `session.toml` document's contents into a [`SessionConfig`].
-    ///
-    /// Returns `Err` **only** if `contents` isn't valid TOML at all — every
-    /// other problem (an absent key, a bad knob value, an unknown key)
-    /// resolves to that one knob's default and is reported with
-    /// `tracing::warn!` rather than failing the whole parse. This is the
-    /// function the unit tests below exercise directly, without touching the
-    /// filesystem.
-    pub fn parse(contents: &str) -> Result<Self, ConfigError> {
-        // `contents.parse::<Table>()` is the whole "read the document"
-        // step: it produces a generic key → value tree, and everything
-        // below is an explicit walk over it. Nothing is deserialized into
-        // `SessionConfig` directly — see the module doc comment.
-        let body: Table = contents.parse().map_err(ConfigError)?;
+/// One value from the file: the value, or why it does not fit.
+///
+/// Its `Deserialize` never fails. That is what keeps a bad value from taking
+/// its neighbours down with it: serde sees a success and goes on to the next
+/// key.
+struct Field<T>(Result<T, String>);
 
-        let idle_body = read_idle_table(&body);
-        // `and_then` rather than `map`: the sub-table may be absent (no
-        // `[idle]` written) *and* each key inside it may be absent, and
-        // both mean the same thing here — that action stays disabled.
-        let lock_after = idle_body.and_then(|idle| read_secs(idle, "lock-after-secs"));
-        let power_off_after = idle_body.and_then(|idle| read_secs(idle, "power-off-after-secs"));
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Field<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Field(
+            T::deserialize(deserializer).map_err(|error| error.to_string().trim().to_string()),
+        ))
+    }
+}
 
-        let locker = read_locker(&body).unwrap_or_else(|| DEFAULT_LOCKER.to_string());
-        // The severity-critical fallback: `unwrap_or(true)`, never
-        // `unwrap_or(default.lock_before_sleep)` read from somewhere that
-        // could change. Absent, wrong type, and unreadable all land here.
-        let lock_before_sleep = read_bool(&body, "lock-before-sleep").unwrap_or(true);
+/// `[session.idle]` as it is in the file. Every key it knows is a number of
+/// seconds, so a map does; `u64` refuses a negative number, a float and a
+/// string. A bad value under a key nobody asks for is never looked at.
+type IdleTable = BTreeMap<String, Field<u64>>;
 
-        Ok(SessionConfig {
+/// `[session]` as it is in the file. `None` means the key is absent.
+#[derive(Default)]
+struct SessionTable {
+    locker: Option<Field<String>>,
+    lock_before_sleep: Option<Field<bool>>,
+    idle: Option<Field<IdleTable>>,
+}
+
+impl<'de> Deserialize<'de> for SessionTable {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(SessionTableVisitor)
+    }
+}
+
+/// Teaching note: serde hands a visitor whatever is in the file by calling the
+/// `visit_*` method for its shape. This one has only `visit_map`, so anything
+/// but a table is an error. A derived type would also accept an array and fill
+/// the fields by position, which could turn locking off by accident.
+struct SessionTableVisitor;
+
+impl<'de> Visitor<'de> for SessionTableVisitor {
+    type Value = SessionTable;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a table")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<SessionTable, A::Error> {
+        let mut table = SessionTable::default();
+        while let Some(key) = map.next_key::<String>()? {
+            match key.as_str() {
+                "locker" => table.locker = Some(map.next_value()?),
+                "lock-before-sleep" => table.lock_before_sleep = Some(map.next_value()?),
+                "idle" => table.idle = Some(map.next_value()?),
+                _ => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        Ok(table)
+    }
+}
+
+impl SessionTable {
+    /// Turns the raw values into settings, plus one warning for each value
+    /// that fell back to its default.
+    fn resolve(self) -> (SessionConfig, Vec<String>) {
+        let mut warnings = Vec::new();
+
+        // An empty command is as unusable as none at all, and spawning it
+        // literally would fail at every lock trigger instead of once here.
+        let locker = match self.locker {
+            None => None,
+            Some(Field(Ok(command))) if !command.trim().is_empty() => {
+                Some(command.trim().to_string())
+            }
+            Some(Field(bad)) => {
+                let reason = bad.err().unwrap_or_else(|| "the command is empty".into());
+                warnings.push(format!(
+                    "config.toml: [{TABLE}] locker: {reason} — using the default \
+                     \"{DEFAULT_LOCKER}\""
+                ));
+                None
+            }
+        };
+
+        // The severity-critical fallback: absent and malformed both give a
+        // literal `true`, never a default read from somewhere that could
+        // change.
+        let lock_before_sleep = match self.lock_before_sleep {
+            None => true,
+            Some(Field(Ok(on))) => on,
+            Some(Field(Err(reason))) => {
+                warnings.push(format!(
+                    "config.toml: [{TABLE}] lock-before-sleep: {reason} — using the default true"
+                ));
+                true
+            }
+        };
+
+        let mut idle = match self.idle {
+            None => IdleTable::new(),
+            Some(Field(Ok(idle))) => idle,
+            Some(Field(Err(reason))) => {
+                warnings.push(format!(
+                    "config.toml: [{TABLE}] idle: {reason} — both idle actions stay off"
+                ));
+                IdleTable::new()
+            }
+        };
+
+        let config = SessionConfig {
             idle: IdleConfig {
-                lock_after,
-                power_off_after,
+                lock_after: take_secs(&mut idle, "lock-after-secs", &mut warnings),
+                power_off_after: take_secs(&mut idle, "power-off-after-secs", &mut warnings),
             },
-            locker,
+            locker: locker.unwrap_or_else(|| DEFAULT_LOCKER.to_string()),
             lock_before_sleep,
-        })
+        };
+        (config, warnings)
     }
 }
 
-/// The migration hint: a `session.toml` that doesn't exist is unremarkable on
-/// its own (nobody has to write one), but a **sibling `session.kdl`** sitting
-/// exactly where the TOML file would go is almost certainly a pre-2026-09-07
-/// config that nobody has ported. Worth one `tracing::warn!` naming both
-/// paths so the fix is obvious, without turning it into an error — defaults
-/// still apply exactly as they would for any other missing file.
-///
-/// Returns whether the stale file was found, which is what makes the
-/// behaviour unit-testable: a bare log line is not something a test can
-/// assert on without capturing the subscriber's output.
-fn warn_if_stale_kdl_sibling(toml_path: &Path) -> bool {
-    // `with_file_name`, not `with_extension`: the two names are fixed
-    // constants, so swapping the whole file name says what is meant even if
-    // the TOML path ever grows a dotted component.
-    let kdl_path = toml_path.with_file_name(STALE_FILE_NAME);
-    if !kdl_path.is_file() {
-        return false;
-    }
-    tracing::warn!(
-        stale = %kdl_path.display(),
-        expected = %toml_path.display(),
-        "found a session.kdl but no session.toml — the config format moved to TOML and \
-         session.kdl is no longer read; copy its knobs into session.toml (the idle timeouts \
-         are now whole seconds, named lock-after-secs / power-off-after-secs), or delete it \
-         to stop seeing this hint — using defaults for now"
-    );
-    true
+/// One idle timeout as a [`Duration`], or `None` (that action stays off) when
+/// the key is absent or its value is not a whole number above zero. Zero is
+/// refused because a zero-second idle timeout would fire continuously.
+fn take_secs(idle: &mut IdleTable, name: &str, warnings: &mut Vec<String>) -> Option<Duration> {
+    let reason = match idle.remove(name)?.0 {
+        Ok(0) => "it is zero".to_string(),
+        Ok(secs) => return Some(Duration::from_secs(secs)),
+        Err(reason) => reason,
+    };
+    warnings.push(format!(
+        "config.toml: [{TABLE}.idle] {name} is not a whole number of seconds above zero \
+         ({reason}) — this idle action stays off"
+    ));
+    None
 }
 
-/// Where `session.toml` lives: the resolved config **directory** joined with
-/// the fixed file name. Same three-rung chain as every sibling
-/// (`SAOLA_CONFIG_DIR` / `XDG_CONFIG_HOME/saola` / `~/.config/saola`); this
-/// daemon takes no command-line config-dir override, matching the
-/// lockscreen (a `systemd --user` unit has no interactive terminal handing
-/// it flags any more than a session locker does).
-///
-/// `None` only when nothing in the chain resolves (no Saola or XDG var, and
-/// no `$HOME`) — treated the same as "no file": defaults.
-fn resolve_path() -> Option<PathBuf> {
-    config_dir_from(
-        std::env::var_os("SAOLA_CONFIG_DIR"),
-        std::env::var_os("XDG_CONFIG_HOME"),
-        std::env::var_os("HOME"),
-    )
-    .map(|dir| dir.join(FILE_NAME))
+/// The hint for someone whose settings are still in a file from before the
+/// shared `config.toml`, or `None` when there is no such file. The old file is
+/// never read, converted or deleted.
+fn leftover_file_warning(old_dir: &Path, new_dir: &Path) -> Option<String> {
+    let old = OLD_FILE_NAMES
+        .iter()
+        .map(|name| old_dir.join(name))
+        .find(|path| path.is_file())?;
+    Some(format!(
+        "{} is no longer read — move its settings to the [{TABLE}] table of {}, then delete it; \
+         using the default session settings for now",
+        old.display(),
+        new_dir.join("config.toml").display()
+    ))
 }
 
-/// The testable core of [`resolve_path`]'s directory chain: every
-/// environment variable is a plain argument instead of read from the
-/// process environment directly, so precedence can be unit-tested without
-/// mutating (and thereby racing every other test in this binary against)
-/// the real environment — identical helper to every sibling's.
+/// Where the versions before the shared file looked for their settings:
+/// `$SAOLA_CONFIG_DIR`, `$XDG_CONFIG_HOME/saola`, then `~/.config/saola`, with
+/// an empty variable counted as unset. Only [`leftover_file_warning`] uses it;
+/// no settings are read from there.
 ///
-/// An env var set to the **empty string** is treated as unset and falls
-/// through to the next rung, matching the XDG spec's own rule for
-/// `$XDG_CONFIG_HOME` applied uniformly to `$SAOLA_CONFIG_DIR` too.
-fn config_dir_from(
+/// The variables are arguments so that a test can give its own.
+fn old_config_dir(
     saola: Option<OsString>,
     xdg: Option<OsString>,
     home: Option<OsString>,
 ) -> Option<PathBuf> {
-    if let Some(saola) = saola
-        && !saola.is_empty()
-    {
-        return Some(PathBuf::from(saola));
-    }
-    if let Some(xdg) = xdg
-        && !xdg.is_empty()
-    {
-        return Some(PathBuf::from(xdg).join("saola"));
-    }
-    // Same empty-means-unset rule as the two vars above — a `HOME=""`
-    // would otherwise produce the *relative* path `.config/saola`.
-    home.filter(|home| !home.is_empty())
-        .map(|home| PathBuf::from(home).join(".config/saola"))
-}
-
-/// The `[idle]` sub-table, if it is present *and* is actually a table.
-///
-/// Absent is the ordinary case (idle policy is opt-in) and stays silent. A
-/// key called `idle` holding something that isn't a table (`idle = 5`, the
-/// shape a KDL-era muscle memory might produce) is a mistake worth exactly
-/// one warning, after which it is treated as absent — both timeouts stay
-/// disabled, and no per-key warning fires for keys that could not have been
-/// read anyway.
-fn read_idle_table(body: &Table) -> Option<&Table> {
-    let value = body.get("idle")?;
-    match value.as_table() {
-        Some(table) => Some(table),
-        None => {
-            tracing::warn!("session.toml: idle {value} is not a table — ignored");
-            None
-        }
-    }
-}
-
-/// `idle.lock-after-secs` / `idle.power-off-after-secs` as a [`Duration`].
-///
-/// The only accepted form is a TOML integer strictly greater than zero,
-/// counted in whole seconds (module doc comment: the unit is in the key
-/// name). A float, a string, zero, or a negative number all warn and fall
-/// back to `None` (disabled) — the same per-knob resilience rule every other
-/// bad value in this file gets. `None` here already *is* the safe default
-/// (idle actions are opt-in), so this fallback never touches the severity-1
-/// concern the way `lock-before-sleep`'s does.
-///
-/// TOML integers are `i64`, so `u64::try_from` is what rejects a negative
-/// value without a cast that could wrap — the crate's no-panic rule rules
-/// out `as` conversions that silently produce nonsense here.
-fn read_secs(table: &Table, name: &str) -> Option<Duration> {
-    let value = table.get(name)?;
-    match value
-        .as_integer()
-        .and_then(|secs| u64::try_from(secs).ok())
-        .filter(|secs| *secs > 0)
-    {
-        Some(secs) => Some(Duration::from_secs(secs)),
-        None => {
-            tracing::warn!(
-                "session.toml: idle.{name} {value} is not a positive whole number of \
-                 seconds — ignored"
-            );
-            None
-        }
-    }
-}
-
-/// `locker = "command"`. Present but not a string, or a string that is empty
-/// after trimming, both warn and fall back to `None` (the caller's default):
-/// an empty command is as unusable as no command at all, and spawning it
-/// literally would fail at every lock trigger instead of once here.
-fn read_locker(body: &Table) -> Option<String> {
-    let value = body.get("locker")?;
-    let trimmed = value.as_str().map(str::trim).filter(|s| !s.is_empty());
-    match trimmed {
-        Some(command) => Some(command.to_string()),
-        None => {
-            tracing::warn!(
-                "session.toml: locker {value} is not a non-empty string — using default \
-                 \"{DEFAULT_LOCKER}\""
-            );
-            None
-        }
-    }
-}
-
-/// `lock-before-sleep = <bool>` as a `bool`. A key present but holding a
-/// non-boolean value warns and falls back to `None`, which the caller turns
-/// into `true` — the severity-critical rule stated in the module doc
-/// comment: there is no path from a malformed value to "locking off".
-fn read_bool(body: &Table, name: &str) -> Option<bool> {
-    let value = body.get(name)?;
-    match value.as_bool() {
-        Some(b) => Some(b),
-        None => {
-            tracing::warn!("session.toml: {name} {value} is not a boolean — using default true");
-            None
-        }
-    }
+    let set = |var: Option<OsString>| var.filter(|value| !value.is_empty()).map(PathBuf::from);
+    set(saola)
+        .or_else(|| set(xdg).map(|dir| dir.join("saola")))
+        .or_else(|| set(home).map(|dir| dir.join(".config/saola")))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
     use super::*;
 
-    /// An empty document (what `load_from` effectively sees when a real
-    /// file is missing and falls back before ever calling `parse`) yields
-    /// the built-in default.
-    #[test]
-    fn default_config_parses() {
-        let config = SessionConfig::parse("").expect("an empty document is valid TOML");
-        assert_eq!(config, SessionConfig::default());
-    }
+    /// A folder of its own for one test, removed when the test ends. The
+    /// tests hand it to the code under test, so none of them reads the user's
+    /// files or changes an environment variable. Which folder the environment
+    /// picks is tested in `tests/check_config.rs`.
+    struct Folder(PathBuf);
 
-    /// Every knob the schema defines, set to non-default values, all land
-    /// correctly — in the key order the schema requires (bare top-level
-    /// keys first, then the `[idle]` table).
-    #[test]
-    fn full_config_parses() {
-        let toml = r#"
-            locker = "swaylock"
-            lock-before-sleep = false
+    impl Folder {
+        fn new() -> Self {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "vordr-config-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::remove_dir_all(&path).ok();
+            std::fs::create_dir_all(&path).expect("temp dir is writable");
+            Folder(path)
+        }
 
-            [idle]
-            lock-after-secs = 300
-            power-off-after-secs = 600
-        "#;
-        let config = SessionConfig::parse(toml).expect("well-formed TOML");
-
-        assert_eq!(
-            config,
-            SessionConfig {
-                idle: IdleConfig {
-                    lock_after: Some(Duration::from_secs(300)),
-                    power_off_after: Some(Duration::from_secs(600)),
-                },
-                locker: "swaylock".to_string(),
-                lock_before_sleep: false,
-            }
-        );
-    }
-
-    /// Sub-minute timeouts are the point of the seconds unit — a value the
-    /// old KDL schema needed a `"30s"` string form to express is now just an
-    /// integer, and it is taken literally with no rounding to whole minutes.
-    #[test]
-    fn sub_minute_timeouts_are_taken_literally() {
-        let config =
-            SessionConfig::parse("[idle]\nlock-after-secs = 20").expect("well-formed TOML");
-        assert_eq!(config.idle.lock_after, Some(Duration::from_secs(20)));
-    }
-
-    /// A config that only sets one knob leaves the rest at their
-    /// defaults — proves knob-by-knob fallback, not "any knob present
-    /// disables all defaults".
-    #[test]
-    fn partial_config_parses() {
-        let toml = r#"
-            [idle]
-            lock-after-secs = 900
-        "#;
-        let config = SessionConfig::parse(toml).expect("well-formed TOML");
-
-        assert_eq!(config.idle.lock_after, Some(Duration::from_secs(900)));
-        assert_eq!(config.idle.power_off_after, None);
-        assert_eq!(config.locker, DEFAULT_LOCKER);
-        assert!(config.lock_before_sleep);
-    }
-
-    /// `lock-after-secs` and `power-off-after-secs` are independently
-    /// optional — only setting one never implies or disables the other, and
-    /// an empty `[idle]` table is the same as no table at all.
-    #[test]
-    fn idle_actions_are_independent() {
-        let only_power_off = SessionConfig::parse("[idle]\npower-off-after-secs = 1200")
-            .expect("well-formed TOML")
-            .idle;
-        assert_eq!(only_power_off.lock_after, None);
-        assert_eq!(
-            only_power_off.power_off_after,
-            Some(Duration::from_secs(1200))
-        );
-
-        let neither = SessionConfig::parse("[idle]")
-            .expect("well-formed TOML")
-            .idle;
-        assert_eq!(neither, IdleConfig::default());
-    }
-
-    /// A non-integer `lock-after-secs` warns and defaults just that knob —
-    /// the rest of the document (here, `power-off-after-secs`) still loads.
-    /// This is the single-bad-knob resilience rule, distinct from a
-    /// whole-document parse failure below.
-    #[test]
-    fn non_integer_lock_after_is_ignored() {
-        let toml = r#"
-            [idle]
-            lock-after-secs = "soon"
-            power-off-after-secs = 600
-        "#;
-        let config = SessionConfig::parse(toml).expect("well-formed TOML");
-
-        assert_eq!(config.idle.lock_after, None);
-        assert_eq!(config.idle.power_off_after, Some(Duration::from_secs(600)));
-    }
-
-    /// A timeout given as a TOML float is rejected too: the schema is whole
-    /// seconds, and a `0.5` that silently truncated to zero would disable
-    /// the action without saying so.
-    #[test]
-    fn float_lock_after_is_ignored() {
-        let config =
-            SessionConfig::parse("[idle]\nlock-after-secs = 5.5").expect("well-formed TOML");
-        assert_eq!(config.idle.lock_after, None);
-    }
-
-    /// Zero and negative second counts are nonsense for a timeout — both
-    /// fall back to disabled rather than being taken literally (a zero-second
-    /// idle timeout would fire continuously).
-    #[test]
-    fn non_positive_secs_are_ignored() {
-        let zero = SessionConfig::parse("[idle]\nlock-after-secs = 0").expect("well-formed TOML");
-        assert_eq!(zero.idle.lock_after, None);
-
-        let negative =
-            SessionConfig::parse("[idle]\npower-off-after-secs = -5").expect("well-formed TOML");
-        assert_eq!(negative.idle.power_off_after, None);
-    }
-
-    /// A key called `idle` that isn't a table at all (`idle = 5`) warns once
-    /// and is treated as absent — both timeouts stay disabled and the rest of
-    /// the document still loads.
-    #[test]
-    fn idle_that_is_not_a_table_is_ignored() {
-        let toml = r#"
-            idle = 5
-            locker = "swaylock"
-        "#;
-        let config = SessionConfig::parse(toml).expect("well-formed TOML");
-
-        assert_eq!(config.idle, IdleConfig::default());
-        assert_eq!(config.locker, "swaylock");
-    }
-
-    /// The severity-critical case: a `lock-before-sleep` value that isn't a
-    /// bool must fall back to `true` (locking stays on), never `false` and
-    /// never propagate as an error. `"yes"` is the likely real typo — TOML
-    /// booleans are bare `true`/`false` only.
-    #[test]
-    fn non_bool_lock_before_sleep_defaults_true() {
-        for bad in [r#"lock-before-sleep = "yes""#, "lock-before-sleep = 0"] {
-            let config = SessionConfig::parse(bad).expect("well-formed TOML");
-            assert!(
-                config.lock_before_sleep,
-                "{bad} must not disable before-sleep locking"
-            );
+        fn write(&self, name: &str, contents: impl AsRef<[u8]>) {
+            std::fs::write(self.0.join(name), contents).expect("temp dir is writable");
         }
     }
 
-    /// An explicit, well-formed `false` is the *only* way this field
-    /// resolves to `false` — proven alongside the above so the two cases are
-    /// never confused.
-    #[test]
-    fn explicit_false_lock_before_sleep_is_honored() {
-        let config = SessionConfig::parse("lock-before-sleep = false").expect("well-formed TOML");
-        assert!(!config.lock_before_sleep);
-    }
-
-    /// An empty (or all-whitespace) `locker` is as unusable as no command at
-    /// all — falls back to the default rather than being spawned literally.
-    #[test]
-    fn empty_locker_falls_back_to_default() {
-        for empty in [r#"locker = """#, r#"locker = "   ""#] {
-            let config = SessionConfig::parse(empty).expect("well-formed TOML");
-            assert_eq!(config.locker, DEFAULT_LOCKER);
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).ok();
         }
     }
 
-    /// A `locker` given as a non-string value also falls back cleanly.
-    #[test]
-    fn non_string_locker_falls_back_to_default() {
-        let config = SessionConfig::parse("locker = 42").expect("well-formed TOML");
-        assert_eq!(config.locker, DEFAULT_LOCKER);
+    /// The settings and warnings from a `config.toml` that holds `contents`.
+    fn load(contents: impl AsRef<[u8]>) -> (SessionConfig, Vec<String>) {
+        let folder = Folder::new();
+        folder.write("config.toml", contents);
+        SessionConfig::load_from(&Config::in_dir(&folder.0), || None)
     }
 
-    /// Unknown keys are never enumerated, so they cost nothing: one at the
-    /// top level and one inside `[idle]`, and everything the loader does know
-    /// about still lands.
-    #[test]
-    fn unknown_keys_are_ignored() {
-        let toml = r#"
-            locker = "swaylock"
-            enable-teleportation = true
-
-            [idle]
-            lock-after-secs = 300
-            dim-after-secs = 120
-        "#;
-        let config = SessionConfig::parse(toml).expect("well-formed TOML");
-
-        assert_eq!(
-            config,
-            SessionConfig {
-                idle: IdleConfig {
-                    lock_after: Some(Duration::from_secs(300)),
-                    power_off_after: None,
-                },
-                locker: "swaylock".to_string(),
-                lock_before_sleep: true,
-            }
-        );
+    /// Settings that differ from the default in every field, so that a value
+    /// lost on the way shows.
+    fn custom() -> SessionConfig {
+        SessionConfig {
+            idle: IdleConfig {
+                lock_after: Some(Duration::from_secs(300)),
+                power_off_after: Some(Duration::from_secs(600)),
+            },
+            locker: "swaylock".to_string(),
+            lock_before_sleep: false,
+        }
     }
 
-    /// Syntactically invalid TOML is the one case `parse` itself rejects —
-    /// `load_from` is what turns this `Err` into a full-default fallback plus
-    /// a warning.
-    #[test]
-    fn garbage_is_rejected_by_parse() {
-        let result = SessionConfig::parse("this is not = valid [[[ toml");
-        assert!(result.is_err());
+    /// A file with the [`custom`] settings, except that the line of `key` is
+    /// `key = value`.
+    fn custom_file_with(key: &str, value: &str) -> String {
+        let line = |name: &str, good: &str| {
+            let value = if name == key { value } else { good };
+            format!("{name} = {value}\n")
+        };
+        [
+            "[session]\n".to_string(),
+            line("locker", "\"swaylock\""),
+            line("lock-before-sleep", "false"),
+            "[session.idle]\n".to_string(),
+            line("lock-after-secs", "300"),
+            line("power-off-after-secs", "600"),
+        ]
+        .concat()
     }
 
-    /// `load_from`'s fallback path, exercised directly against a temp file
-    /// so the "malformed file → full defaults, including
-    /// `lock_before_sleep: true`" resilience rule is proven end to end, not
-    /// just at the `parse` layer.
-    #[test]
-    fn garbage_file_falls_back_to_defaults() {
-        let dir = std::env::temp_dir();
-        let path = dir.join(format!("vordr-test-garbage-{}.toml", std::process::id()));
-        std::fs::write(&path, "this is not = valid [[[ toml").expect("temp dir is writable");
-
-        let config = SessionConfig::load_from(&path);
-
-        std::fs::remove_file(&path).ok();
-        assert_eq!(config, SessionConfig::default());
-        assert!(
-            config.lock_before_sleep,
-            "a garbage file must not disable before-sleep locking"
-        );
+    /// Checks that `key = value` gives one warning with the key in it, and
+    /// `expected` for the settings.
+    fn assert_falls_back_alone(key: &str, value: &str, expected: &SessionConfig) {
+        let (config, warnings) = load(custom_file_with(key, value));
+        assert_eq!(&config, expected, "{key} = {value}");
+        assert_eq!(warnings.len(), 1, "{key} = {value}: {warnings:?}");
+        assert!(warnings[0].contains(key), "{warnings:?}");
+        assert!(warnings[0].contains("[session"), "{warnings:?}");
     }
 
     /// The lock screen is started by its alias, so that a new name for that
     /// app cannot break locking.
     #[test]
-    fn default_locker_is_the_lockscreen_alias() {
-        assert_eq!(SessionConfig::default().locker, "midgard-lockscreen");
+    fn the_defaults_are_the_documented_ones() {
+        assert_eq!(
+            SessionConfig::default(),
+            SessionConfig {
+                idle: IdleConfig {
+                    lock_after: None,
+                    power_off_after: None,
+                },
+                locker: "midgard-lockscreen".to_string(),
+                lock_before_sleep: true,
+            }
+        );
     }
 
-    /// The missing-file default path: a path that doesn't exist at all falls
-    /// back to defaults, not an error and not a panic.
     #[test]
-    fn missing_file_falls_back_to_defaults() {
-        let path = std::env::temp_dir().join("vordr-test-definitely-missing.toml");
-        std::fs::remove_file(&path).ok();
+    fn every_key_is_read_from_the_session_table() {
+        let (config, warnings) = load(custom_file_with("", ""));
+        assert_eq!(config, custom());
+        assert_eq!(warnings, Vec::<String>::new());
+    }
 
-        let config = SessionConfig::load_from(&path);
+    #[test]
+    fn an_empty_file_and_an_empty_table_give_the_defaults() {
+        for contents in ["", "[session]\n", "[session.idle]\n", "[panel]\nx = 1\n"] {
+            let (config, warnings) = load(contents);
+            assert_eq!(config, SessionConfig::default(), "{contents:?}");
+            assert_eq!(warnings, Vec::<String>::new(), "{contents:?}");
+        }
+    }
 
+    /// The keys mean something only inside `[session]`. A file copied over
+    /// from the old place without the new header must not turn locking off.
+    #[test]
+    fn keys_outside_the_session_table_are_not_read() {
+        let (config, _) = load(
+            "locker = \"swaylock\"\nlock-before-sleep = false\n\
+             [idle]\nlock-after-secs = 300\n[panel]\nlock-before-sleep = false\n",
+        );
         assert_eq!(config, SessionConfig::default());
     }
 
-    /// A leftover `session.kdl` next to a missing `session.toml` is detected
-    /// and hinted at — and defaults still apply exactly as they would for any
-    /// other missing file. The KDL file is never parsed.
     #[test]
-    fn a_stale_kdl_sibling_is_reported() {
-        let dir = std::env::temp_dir().join(format!("vordr-test-stale-kdl-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("temp dir is writable");
-        let toml_path = dir.join(FILE_NAME);
-        let kdl_path = dir.join(STALE_FILE_NAME);
-        std::fs::write(&kdl_path, "idle { lock-after 5 }").expect("temp dir is writable");
+    fn a_partial_table_leaves_the_other_settings_at_their_defaults() {
+        let (config, warnings) = load("[session.idle]\nlock-after-secs = 900\n");
+        assert_eq!(
+            config,
+            SessionConfig {
+                idle: IdleConfig {
+                    lock_after: Some(Duration::from_secs(900)),
+                    power_off_after: None,
+                },
+                ..SessionConfig::default()
+            }
+        );
+        assert_eq!(warnings, Vec::<String>::new());
+    }
 
-        let found = warn_if_stale_kdl_sibling(&toml_path);
-        let config = SessionConfig::load_from(&toml_path);
+    #[test]
+    fn the_idle_actions_are_independent() {
+        let (config, _) = load("[session.idle]\npower-off-after-secs = 1200\n");
+        assert_eq!(config.idle.lock_after, None);
+        assert_eq!(config.idle.power_off_after, Some(Duration::from_secs(1200)));
+    }
 
-        std::fs::remove_dir_all(&dir).ok();
-        assert!(found, "the sibling session.kdl must be detected");
+    /// The severity-critical case: nothing but a bare `false` turns the
+    /// before-sleep lock off, and the other settings still count.
+    #[test]
+    fn a_bad_lock_before_sleep_stays_on_and_falls_back_alone() {
+        let expected = SessionConfig {
+            lock_before_sleep: true,
+            ..custom()
+        };
+        for bad in [
+            "\"false\"",
+            "\"no\"",
+            "\"\"",
+            "0",
+            "0.0",
+            "99999999999999999999",
+            "[false]",
+            "{ value = false }",
+            "2026-12-26",
+        ] {
+            assert_falls_back_alone("lock-before-sleep", bad, &expected);
+        }
+    }
+
+    /// Words that are not TOML values make the whole file invalid.
+    #[test]
+    fn a_misspelled_false_keeps_the_lock_on() {
+        for bad in ["False", "FALSE", "no", "off", "", "false false"] {
+            let (config, warnings) = load(custom_file_with("lock-before-sleep", bad));
+            assert_eq!(config, SessionConfig::default(), "{bad:?}");
+            assert_eq!(warnings.len(), 1, "{bad:?}: {warnings:?}");
+        }
+    }
+
+    /// The key is known only directly under `[session]`.
+    #[test]
+    fn a_misplaced_or_misspelled_lock_before_sleep_keeps_the_lock_on() {
+        for contents in [
+            "[session.idle]\nlock-before-sleep = false\n",
+            "[session]\nlock_before_sleep = false\n",
+            "[session]\nLock-Before-Sleep = false\n",
+        ] {
+            let (config, _) = load(contents);
+            assert!(config.lock_before_sleep, "{contents:?}");
+        }
+    }
+
+    #[test]
+    fn a_bad_locker_falls_back_alone() {
+        let expected = SessionConfig {
+            locker: DEFAULT_LOCKER.to_string(),
+            ..custom()
+        };
+        for bad in ["\"\"", "\"   \"", "42", "[\"swaylock\"]", "2026-12-26"] {
+            assert_falls_back_alone("locker", bad, &expected);
+        }
+    }
+
+    /// The last value does not fit in 64 bits. TOML allows it, so it must not
+    /// count against the rest of the table.
+    #[test]
+    fn a_bad_timeout_falls_back_alone() {
+        for bad in ["\"soon\"", "5.5", "0", "-5", "true", "99999999999999999999"] {
+            let mut expected = custom();
+            expected.idle.lock_after = None;
+            assert_falls_back_alone("lock-after-secs", bad, &expected);
+
+            let mut expected = custom();
+            expected.idle.power_off_after = None;
+            assert_falls_back_alone("power-off-after-secs", bad, &expected);
+        }
+    }
+
+    #[test]
+    fn an_idle_that_is_not_a_table_falls_back_alone() {
+        for bad in ["5", "[300, 600]", "\"off\""] {
+            let (config, warnings) = load(format!(
+                "[session]\nidle = {bad}\nlocker = \"swaylock\"\nlock-before-sleep = false\n"
+            ));
+            let expected = SessionConfig {
+                idle: IdleConfig::default(),
+                ..custom()
+            };
+            assert_eq!(config, expected, "{bad}");
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert!(warnings[0].contains("idle"), "{warnings:?}");
+        }
+    }
+
+    #[test]
+    fn unknown_keys_are_ignored() {
+        let (config, warnings) = load(
+            "[session]\nlocker = \"swaylock\"\nteleport = 99999999999999999999\n\
+             [session.idle]\nlock-after-secs = 300\ndim-after-secs = \"x\"\n\
+             [session.later]\nx = 1\n",
+        );
+        assert_eq!(config.locker, "swaylock");
+        assert_eq!(config.idle.lock_after, Some(Duration::from_secs(300)));
+        assert_eq!(warnings, Vec::<String>::new());
+    }
+
+    /// In particular an array, whose items must not be taken for settings by
+    /// their position.
+    #[test]
+    fn a_session_that_is_not_a_table_gives_the_defaults_and_one_warning() {
+        for contents in [
+            "session = false\n",
+            "session = [\"swaylock\", false]\n",
+            "[[session]]\nlock-before-sleep = false\n",
+        ] {
+            let (config, warnings) = load(contents);
+            assert_eq!(config, SessionConfig::default(), "{contents:?}");
+            assert_eq!(warnings.len(), 1, "{contents:?}: {warnings:?}");
+            assert!(warnings[0].contains("config.toml"), "{warnings:?}");
+        }
+    }
+
+    /// Every kind of broken file, each with a well-formed `false` in it.
+    #[test]
+    fn a_broken_file_gives_the_defaults_and_one_warning() {
+        let off = "[session]\nlock-before-sleep = false\n";
+        for contents in [
+            format!("{off}this is not = valid [[[ toml").into_bytes(),
+            format!("{off}[panel").into_bytes(),
+            format!("{off}lock-before-sleep = false\n").into_bytes(),
+            [off.as_bytes(), b"# \xff\n"].concat(),
+        ] {
+            let (config, warnings) = load(&contents);
+            assert_eq!(config, SessionConfig::default(), "{contents:?}");
+            assert_eq!(warnings.len(), 1, "{contents:?}: {warnings:?}");
+            assert!(warnings[0].contains("config.toml"), "{warnings:?}");
+        }
+    }
+
+    /// A folder in the file's place opens but cannot be read.
+    #[test]
+    fn an_unreadable_file_gives_the_defaults_and_one_warning() {
+        let folder = Folder::new();
+        std::fs::create_dir(folder.0.join("config.toml")).expect("temp dir is writable");
+
+        let (config, warnings) = SessionConfig::load_from(&Config::in_dir(&folder.0), || None);
+
         assert_eq!(config, SessionConfig::default());
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("config.toml"), "{warnings:?}");
     }
 
-    /// No sibling, no hint — the ordinary "nobody wrote a config" case must
-    /// stay silent.
+    /// The hint is for someone who has not moved their settings yet. An empty
+    /// `[session]` counts as moved, and a broken file has its own warning.
     #[test]
-    fn no_stale_kdl_sibling_is_not_reported() {
-        let dir =
-            std::env::temp_dir().join(format!("vordr-test-no-stale-kdl-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("temp dir is writable");
-        let toml_path = dir.join(FILE_NAME);
+    fn the_leftover_hint_shows_only_without_a_session_table() {
+        for (contents, shown) in [
+            ("[panel]\nx = 1\n", true),
+            ("[session]\n", false),
+            ("[session]\nlocker = 5\n", false),
+            ("[panel\n", false),
+        ] {
+            let folder = Folder::new();
+            folder.write("config.toml", contents);
+            let hint = "the hint".to_string();
 
-        let found = warn_if_stale_kdl_sibling(&toml_path);
+            let (_, warnings) =
+                SessionConfig::load_from(&Config::in_dir(&folder.0), || Some(hint.clone()));
 
-        std::fs::remove_dir_all(&dir).ok();
-        assert!(!found);
+            assert_eq!(warnings.contains(&hint), shown, "{contents:?}");
+        }
     }
 
-    /// `$SAOLA_CONFIG_DIR` wins over both `$XDG_CONFIG_HOME` and `$HOME`.
     #[test]
-    fn saola_env_wins_over_xdg_and_home() {
-        let dir = config_dir_from(
-            Some("/saola".into()),
-            Some("/xdg".into()),
-            Some("/home/jordan".into()),
-        );
-        assert_eq!(dir, Some(PathBuf::from("/saola")));
+    fn a_leftover_file_of_either_format_is_named_with_the_new_file() {
+        for name in OLD_FILE_NAMES {
+            let folder = Folder::new();
+            folder.write(name, "");
+            let warning = leftover_file_warning(&folder.0, Path::new("/new")).unwrap_or_default();
+            let old = folder.0.join(name).display().to_string();
+            assert!(warning.contains(&old), "{warning:?}");
+            assert!(warning.contains("/new/config.toml"), "{warning:?}");
+            assert!(warning.contains("[session]"), "{warning:?}");
+        }
     }
 
-    /// `$XDG_CONFIG_HOME/saola` wins over `$HOME` when `$SAOLA_CONFIG_DIR`
-    /// is unset.
     #[test]
-    fn xdg_wins_over_home() {
-        let dir = config_dir_from(None, Some("/xdg".into()), Some("/home/jordan".into()));
-        assert_eq!(dir, Some(PathBuf::from("/xdg/saola")));
+    fn no_leftover_file_gives_no_hint() {
+        let folder = Folder::new();
+        assert_eq!(leftover_file_warning(&folder.0, Path::new("/new")), None);
     }
 
-    /// `~/.config/saola` is the last resort when neither env var is set.
     #[test]
-    fn home_is_the_last_resort() {
-        let dir = config_dir_from(None, None, Some("/home/jordan".into()));
-        assert_eq!(dir, Some(PathBuf::from("/home/jordan/.config/saola")));
-    }
-
-    /// An env var set to the empty string is treated as unset, not as a
-    /// literal empty path — the same rule the XDG spec states for
-    /// `$XDG_CONFIG_HOME` and this loader applies uniformly to
-    /// `$SAOLA_CONFIG_DIR` too.
-    #[test]
-    fn empty_env_var_is_treated_as_unset() {
-        let dir = config_dir_from(
-            Some("".into()),
-            Some("".into()),
-            Some("/home/jordan".into()),
-        );
-        assert_eq!(dir, Some(PathBuf::from("/home/jordan/.config/saola")));
-    }
-
-    /// Nothing set anywhere in the chain resolves to `None` — the "no
-    /// config is possible here" case, not an error.
-    #[test]
-    fn nothing_set_resolves_to_none() {
-        let dir = config_dir_from(None, None, None);
-        assert_eq!(dir, None);
+    fn the_old_folder_follows_the_old_order() {
+        let dir = |saola: Option<&str>, xdg: Option<&str>, home: Option<&str>| {
+            old_config_dir(
+                saola.map(Into::into),
+                xdg.map(Into::into),
+                home.map(Into::into),
+            )
+        };
+        let home = Some("/home/ada");
+        assert_eq!(dir(Some("/s"), Some("/x"), home), Some("/s".into()));
+        assert_eq!(dir(None, Some("/x"), home), Some("/x/saola".into()));
+        let from_home = Some(PathBuf::from("/home/ada/.config/saola"));
+        assert_eq!(dir(None, None, home), from_home);
+        assert_eq!(dir(Some(""), Some(""), home), from_home);
+        assert_eq!(dir(None, None, None), None);
     }
 }

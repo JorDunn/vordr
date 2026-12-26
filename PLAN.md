@@ -54,6 +54,10 @@ shared state):
     seconds with a `-secs` suffix in the key names. The stages below describe
     the KDL schema as it was built — `src/config.rs` is canonical for the
     current schema, and `README.md` documents the migration.
+  - **Amendment, 2026-12-26:** the settings moved to the `[session]` table of
+    the shared Midgard `config.toml`, read through `midgard-config`, which owns
+    the resolution order. The keys, their meaning and their defaults did not
+    change.
 - The locker command is configurable; default `saola-lockscreen`. The daemon
   must not hardcode more knowledge of the locker than "a command to spawn".
 - **Failure severity order (binding, mirrors the lockscreen's):**
