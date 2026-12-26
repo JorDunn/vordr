@@ -75,6 +75,9 @@ install -Dm644 contrib/systemd/midgard-session.service \
     ~/.config/systemd/user/midgard-session.service
 ```
 
+A manual install also needs the portal routing file: see
+[Screen sharing and file dialogs](#screen-sharing-and-file-dialogs).
+
 If you installed the binary somewhere other than `~/.local/bin` (which must
 be on the `PATH` the user manager sees), edit `ExecStart=` in the copied
 unit file to match — the unit as shipped in this repo points at
@@ -158,21 +161,45 @@ which decides which portal backend answers each request:
 | Secret | `gnome-keyring`, when installed |
 | Screen sharing and all others | GNOME when installed, otherwise GTK where it can |
 
-The file is used instead of niri's own file in
-`/usr/share/xdg-desktop-portal/`, and it keeps niri's entries.
+The file takes precedence over niri's own file in
+`/usr/share/xdg-desktop-portal/`, and it keeps niri's entries. `/etc/xdg` also
+comes before `/etc/xdg-desktop-portal/`, so its `default=` line wins over an
+administrator's file there.
 
-To change the routing for one user, copy the file and edit the copy. Only the
-first file found is read, so keep the lines you do not change:
+`xdg-desktop-portal` reads one file from each configuration directory and goes
+through them, highest first, for each request until one names a backend it can
+use. To change the routing for one user, create or edit
+`~/.config/xdg-desktop-portal/niri-portals.conf` with only the lines you
+change, under a `[preferred]` header. For example, this gives you the GNOME
+file dialog:
+
+```ini
+[preferred]
+org.freedesktop.impl.portal.FileChooser=gnome;
+```
+
+Then restart the portal:
 
 ```bash
-mkdir -p ~/.config/xdg-desktop-portal
-cp /etc/xdg/xdg-desktop-portal/niri-portals.conf ~/.config/xdg-desktop-portal/
 systemctl --user restart xdg-desktop-portal
 ```
 
-A manual install does not add the routing file. Copy
-`contrib/portal/niri-portals.conf` to the same user directory, and install
-`xdg-desktop-portal-gtk`.
+Deleting a line does not remove that setting, because a lower file still
+supplies it. A `default=` line in your file is tried before the lines for
+single requests in the lower files.
+
+A manual install does not add the routing file, and needs
+`xdg-desktop-portal-gtk` installed. From the repository, copy the file to your
+own configuration and restart the portal:
+
+```bash
+mkdir -p ~/.config/xdg-desktop-portal
+cp --update=none contrib/portal/niri-portals.conf ~/.config/xdg-desktop-portal/
+systemctl --user restart xdg-desktop-portal
+```
+
+The copy does not overwrite an existing file. If you already have one, add the
+lines from `contrib/portal/niri-portals.conf` to it by hand.
 
 ## Upgrading from saola-session
 
