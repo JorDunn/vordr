@@ -49,6 +49,9 @@ impl Daemon {
             .env("PATH", path)
             .env("HOME", &folder)
             .env("MIDGARD_CONFIG_DIR", &folder)
+            // The daemon also writes files next to the user's niri config.
+            .env("XDG_CONFIG_HOME", folder.join("config"))
+            .env("NIRI_CONFIG", folder.join("niri/config.kdl"))
             .env("XDG_CONFIG_DIRS", folder.join("etc"))
             .env("DBUS_SYSTEM_BUS_ADDRESS", &nowhere)
             .env("DBUS_SESSION_BUS_ADDRESS", &nowhere)
@@ -86,7 +89,12 @@ impl Daemon {
 
     fn warnings(&self) -> Vec<String> {
         let log = std::fs::read_to_string(self.folder.join("daemon.log")).unwrap_or_default();
-        let about = |line: &&str| line.contains("wallpaper") || line.contains("config.toml");
+        // `niri_files.rs` reads `config.toml` too, and has its own warnings
+        // (`tests/niri_files.rs`).
+        let about = |line: &&str| {
+            (line.contains("wallpaper") || line.contains("config.toml"))
+                && !line.contains("modules::niri_files")
+        };
         log.lines()
             .filter(|line| line.contains("WARN") || line.contains("ERROR"))
             .filter(about)

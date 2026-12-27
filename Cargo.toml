@@ -79,20 +79,20 @@ wayland-client = "0.31"
 #   - It finds the file, parses it and takes out this app's `[session]` table,
 #     so this crate has no path rules or TOML parser of its own. Alternative:
 #     read the file here with `toml`, which leaves two copies of the rules for
-#     where the file is. `watch` follows the `[wallpaper]` table;
-#     `[session]` is still read once, at startup. `state` stays off, so no
+#     where the file is. `watch` follows the `[wallpaper]` table and
+#     the four tables of niri settings; `[session]` is still read once, at startup. `state` stays off, so no
 #     SQLite is compiled.
 #   - It is not on crates.io, hence the git tag. The repository also holds the
 #     design system, but these two crates pull in no iced and no UI.
-midgard-config = { git = "https://github.com/JorDunn/libmidgard", tag = "libmidgard-v2.5.0", version = "2.5.0", features = [
+midgard-config = { git = "https://github.com/JorDunn/libmidgard", tag = "libmidgard-v2.6.0", version = "2.6.0", features = [
     "watch",
 ] }
-# Two uses: `paths::config_dir` names the new file in the warning about an old
-# `session.toml`, and `modules/appearance` reads the user's theme and mode for
-# other toolkits. It is plain data, with no GUI code. `midgard-config` depends
+# Three uses: `paths::config_dir` names the new file in the warning about an old
+# `session.toml`, `modules/appearance` reads the user's theme and mode for
+# other toolkits, and `modules/niri_files` writes the theme's niri look. It is plain data, with no GUI code. `midgard-config` depends
 # on it but does not export it. The two tags must move together, so that Cargo
 # builds one copy.
-midgard-theme = { git = "https://github.com/JorDunn/libmidgard", tag = "libmidgard-v2.5.0", version = "2.5.0" }
+midgard-theme = { git = "https://github.com/JorDunn/libmidgard", tag = "libmidgard-v2.6.0", version = "2.6.0" }
 # Tells `modules/appearance` when a theme file changes. `midgard-config` follows
 # only `config.toml`, and the watcher for `theme.toml` is in `libmidgard`, which
 # brings in iced. Alternative: look at the files on a timer, which wakes the

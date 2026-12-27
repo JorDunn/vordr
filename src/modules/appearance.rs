@@ -31,8 +31,8 @@
 //! Colors are not worth a missed lock. [`start`] therefore gives this module a
 //! thread and a runtime of its own, and `main.rs` neither waits for it nor
 //! watches it. When it ends, for whatever reason, there is one warning in the
-//! journal, and idle, sleep and locking carry on. This module and `wallpaper.rs`
-//! are the exceptions to the rule that a module's end takes the process down
+//! journal, and idle, sleep and locking carry on. This module, `wallpaper.rs`
+//! and `niri_files.rs` are the exceptions to the rule that a module's end takes the process down
 //! (`CLAUDE.md`).
 
 use std::collections::HashMap;
@@ -50,8 +50,8 @@ use crate::modules::sleep::BoxFuture;
 use policy::{Heard, Policy, Served, Setting};
 
 mod folders;
-mod policy;
-mod theme;
+pub(super) mod policy;
+pub(super) mod theme;
 
 /// The backend's bus name. `contrib/portal/midgard-appearance.portal` tells the
 /// portal about it, so the two must agree.
@@ -78,8 +78,8 @@ const SETTLE: Duration = Duration::from_secs(1);
 
 /// What the driver reacts to.
 #[derive(Debug)]
-enum Event {
-    Theme(policy::Themed),
+pub(super) enum Event<L = policy::Rgb> {
+    Theme(policy::Themed<L>),
     /// The portal sent a change signal to all apps.
     Heard(Setting),
     PortalStarted,
@@ -155,21 +155,13 @@ async fn run() -> Result<(), String> {
         .build()
         .await
         .map_err(|e| format!("no session bus: {e}"))?;
-    let portal = portal(&connection)
-        .await
-        .map_err(|e| format!("cannot listen to the settings portal: {e}"))?;
-    // Listen before anything is said, so that nothing is missed.
-    let changes = portal
-        .receive_signal("SettingChanged")
-        .await
-        .map_err(|e| format!("cannot listen to the settings portal: {e}"))?;
-    let dbus = zbus::fdo::DBusProxy::new(&connection)
-        .await
-        .map_err(|e| format!("cannot watch for the settings portal: {e}"))?;
-    let owners = dbus
-        .receive_name_owner_changed_with_args(&[(0, PORTAL_NAME)])
-        .await
-        .map_err(|e| format!("cannot watch for the settings portal: {e}"))?;
+    // Before anything is said, so that nothing is missed.
+    let Portal {
+        proxy: portal,
+        changes,
+        dbus,
+        owners,
+    } = Portal::listen(&connection).await?;
     let missing = is_missing(&dbus).await;
     if missing {
         warn!(
@@ -188,7 +180,7 @@ async fn run() -> Result<(), String> {
         result = drive(&bus, rx, missing) => result,
         () = async {
             tokio::join!(
-                theme::follow(Env::from_process(), tx.clone()),
+                theme::follow(Env::from_process(), theme::ACCENT, tx.clone()),
                 listen(changes, tx.clone()),
                 watch_portal(owners, tx.clone()),
             );
@@ -347,25 +339,7 @@ impl Desktop for Bus {
     }
 
     fn read_scheme(&self) -> BoxFuture<'_, Result<u32, String>> {
-        Box::pin(async move {
-            let call = self
-                .portal
-                .call::<_, _, OwnedValue>("ReadOne", &(NAMESPACE, COLOR_SCHEME));
-            match tokio::time::timeout(PORTAL_TIMEOUT, call).await {
-                Ok(Ok(value)) => match setting(COLOR_SCHEME, &value) {
-                    Some(Setting::ColorScheme(scheme)) => Ok(scheme),
-                    _ => Err("its answer is not a number".into()),
-                },
-                // The portal is there, and no backend has the setting.
-                Ok(Err(zbus::Error::MethodError(name, _, _)))
-                    if name.as_str() == "org.freedesktop.portal.Error.NotFound" =>
-                {
-                    Ok(0)
-                }
-                Ok(Err(e)) => Err(e.to_string()),
-                Err(_elapsed) => Err("no answer in time".into()),
-            }
-        })
+        Box::pin(read_scheme(&self.portal))
     }
 
     fn signal(&self, setting: Setting) -> BoxFuture<'_, ()> {
@@ -380,6 +354,58 @@ impl Desktop for Bus {
                 debug!(%error, "vordr: a change of the appearance was not sent");
             }
         })
+    }
+}
+
+/// The settings portal as a client sees it: a way to ask, and what it tells.
+/// Also for `modules/niri_files`, on a connection of its own.
+pub(super) struct Portal {
+    pub(super) proxy: zbus::Proxy<'static>,
+    pub(super) changes: zbus::proxy::SignalStream<'static>,
+    dbus: zbus::fdo::DBusProxy<'static>,
+    pub(super) owners: zbus::fdo::NameOwnerChangedStream,
+}
+
+impl Portal {
+    /// Does not start the portal.
+    pub(super) async fn listen(connection: &zbus::Connection) -> Result<Portal, String> {
+        let listen = |e: zbus::Error| format!("cannot listen to the settings portal: {e}");
+        let watch = |e: zbus::Error| format!("cannot watch for the settings portal: {e}");
+        let proxy = portal(connection).await.map_err(listen)?;
+        let changes = proxy
+            .receive_signal("SettingChanged")
+            .await
+            .map_err(listen)?;
+        let dbus = zbus::fdo::DBusProxy::new(connection).await.map_err(watch)?;
+        let owners = dbus
+            .receive_name_owner_changed_with_args(&[(0, PORTAL_NAME)])
+            .await
+            .map_err(watch)?;
+        Ok(Portal {
+            proxy,
+            changes,
+            dbus,
+            owners,
+        })
+    }
+}
+
+/// The system color scheme, asked for as any app does.
+pub(super) async fn read_scheme(portal: &zbus::Proxy<'_>) -> Result<u32, String> {
+    let call = portal.call::<_, _, OwnedValue>("ReadOne", &(NAMESPACE, COLOR_SCHEME));
+    match tokio::time::timeout(PORTAL_TIMEOUT, call).await {
+        Ok(Ok(value)) => match setting(COLOR_SCHEME, &value) {
+            Some(Setting::ColorScheme(scheme)) => Ok(scheme),
+            _ => Err("its answer is not a number".into()),
+        },
+        // The portal is there, and no backend has the setting.
+        Ok(Err(zbus::Error::MethodError(name, _, _)))
+            if name.as_str() == "org.freedesktop.portal.Error.NotFound" =>
+        {
+            Ok(0)
+        }
+        Ok(Err(e)) => Err(e.to_string()),
+        Err(_elapsed) => Err("no answer in time".into()),
     }
 }
 
@@ -405,7 +431,10 @@ async fn is_missing(dbus: &zbus::fdo::DBusProxy<'_>) -> bool {
 }
 
 /// Pass on the portal's change signals about our two settings.
-async fn listen(mut changes: zbus::proxy::SignalStream<'static>, out: mpsc::Sender<Event>) {
+pub(super) async fn listen<L>(
+    mut changes: zbus::proxy::SignalStream<'static>,
+    out: mpsc::Sender<Event<L>>,
+) {
     while let Some(message) = next(&mut changes).await {
         let body = message.body();
         let Ok((namespace, key, value)) = body.deserialize::<(String, String, Value<'_>)>() else {
@@ -424,7 +453,10 @@ async fn listen(mut changes: zbus::proxy::SignalStream<'static>, out: mpsc::Send
 }
 
 /// Say when a portal starts, also when it starts again.
-async fn watch_portal(mut owners: zbus::fdo::NameOwnerChangedStream, out: mpsc::Sender<Event>) {
+pub(super) async fn watch_portal<L>(
+    mut owners: zbus::fdo::NameOwnerChangedStream,
+    out: mpsc::Sender<Event<L>>,
+) {
     while let Some(change) = next(&mut owners).await {
         let started = change.args().is_ok_and(|args| args.new_owner().is_some());
         if started && out.send(Event::PortalStarted).await.is_err() {
@@ -556,8 +588,9 @@ mod tests {
         Themed {
             mode,
             default_mode: Mode::Light,
-            light_accent: LIGHT,
-            dark_accent: DARK,
+            light: LIGHT,
+            dark: DARK,
+            fallback: false,
         }
     }
 

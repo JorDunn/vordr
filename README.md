@@ -20,10 +20,11 @@ one state machine. `vordr` is also installed under the alias
    shim exists for any other compositor and as defense in depth.
 
 Beside these, it tells apps of other toolkits the Midgard mode and accent
-color, and it can show the desktop wallpaper: see
-[Light, dark and accent color](#light-dark-and-accent-color-in-other-apps) and
-[Wallpaper](#wallpaper). Those parts run on their own, and a problem in them never
-affects the three above.
+color, it can show the desktop wallpaper, and it writes the niri settings that you
+make in Midgard: see
+[Light, dark and accent color](#light-dark-and-accent-color-in-other-apps),
+[Wallpaper](#wallpaper) and [niri settings](#niri-settings). Those parts run on
+their own, and a problem in them never affects the three above.
 
 This daemon has no UI and draws nothing — see
 [`PLAN.md`](PLAN.md) for the full design rationale and
@@ -304,7 +305,7 @@ started as `midgard-lockscreen`.
 
 All Midgard apps share one settings file, and each app has its own table in
 it. This daemon reads `[session]`, and the shared
-[`[wallpaper]`](#wallpaper) table. `[session]` is entirely optional; every knob
+[`[wallpaper]`](#wallpaper) and [niri](#niri-settings) tables. `[session]` is entirely optional; every knob
 has a built-in default; it is read once at startup (no live reload — a
 `systemctl --user restart` is cheap enough that live-reload isn't worth the
 complexity).
@@ -434,6 +435,65 @@ before. The daemon never stops a `swaybg` that it did not start.
 - If `swaybg` ends by itself, it is started again up to 5 times, with longer
   waits in between.
 - A problem with the wallpaper never affects idle, sleep or locking.
+
+## niri settings
+
+The settings app saves your keyboard, touchpad, mouse, monitor, layout and key
+binding settings in the shared `config.toml`. This daemon writes them, with the
+look of your Midgard theme, to two files beside your niri config. niri uses them
+only when your `~/.config/niri/config.kdl` includes them. You need niri 26.04 or
+later. Add these two lines yourself; the daemon never changes `config.kdl`:
+
+```kdl
+// The first line of config.kdl:
+include optional=true "midgard-outputs.kdl"
+
+// ... all your own settings ...
+
+// The last line of config.kdl:
+include optional=true "midgard.kdl"
+```
+
+The place matters. For a monitor, niri uses the first `output` block. For all
+other settings, the later one wins.
+
+| File | What is in it |
+|---|---|
+| `midgard-outputs.kdl` | The monitors, from `[displays]` |
+| `midgard.kdl` | `[input]`, `[layout]` and `[key-bindings]`, and the theme's borders, shadows, corners and colors |
+
+The [libmidgard README](https://github.com/JorDunn/libmidgard#niri-settings)
+lists every key in these tables.
+
+- **Do not edit the two files.** The daemon replaces them, and your changes are
+  lost. Put your own settings in `config.kdl`.
+- **If you already have a `midgard.kdl`**, for example from
+  `midgard-theme export niri`, the daemon renames it to `midgard.kdl.bak` once and
+  writes its own file. The same holds for `midgard-outputs.kdl`. One warning in the
+  journal names both files. An older backup is never overwritten: the next one is
+  `midgard.kdl.bak.1`. You no longer need to run the export command. A symbolic
+  link with one of these names is renamed in the same way, and the file it leads to
+  is not changed.
+- **Changes apply at once.** A new setting, theme or mode rewrites the file, and
+  niri loads it. With `mode = "auto"` the system's color scheme decides, as for
+  [other apps](#light-dark-and-accent-color-in-other-apps).
+- **What you do not set in Midgard is not written**, so your own `config.kdl`
+  applies. niri takes some blocks whole, though. Once you set one key in Midgard for
+  a monitor, the touchpad, the mouse or the keyboard layout (`xkb`), your own block
+  for it no longer counts.
+- **Some of your own settings still win** over `midgard.kdl`: a `Super+Q` binding
+  over `Mod+Q`, and a window rule or a `layout` block inside an `output` or
+  `workspace` over the global layout.
+- **A wrong value is left out**, with one warning that names its key, such as
+  `key-bindings."Mod+Foo"`. The daemon asks `niri validate` before it puts a file
+  in place.
+- **The last good files stay** when `config.toml` or the theme has a mistake, or
+  when `niri validate` cannot run. The journal then has a warning, and the next
+  change is tried again.
+- The files go into the folder of `$NIRI_CONFIG` if that is set for the user
+  manager, else into `$XDG_CONFIG_HOME/niri` or `~/.config/niri`. The daemon does not
+  know about a config that you give to niri with `-c`.
+- A problem with these files never affects idle, sleep or locking.
 
 ## Retiring the lock screen's interim session wiring
 
