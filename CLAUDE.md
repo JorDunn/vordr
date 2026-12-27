@@ -147,9 +147,12 @@ Cargo's default `panic = "unwind"`: with `"abort"`, a panic in either would end 
 root.** This daemon is user-level throughout (`systemd --user`, the session D-Bus,
 `ext-idle-notify-v1` as the logged-in user) — root should never be needed anywhere in
 it; if a stage thinks it needs `sudo`, that is a design smell to flag, not a command
-to run. The one system-level artifact this repo produces, `contrib/systemd/
-midgard-session.service` (Stage 8), is a *user* unit — its own install instructions are
-`systemctl --user enable --now`, never anything under `/etc`.
+to run. The package (`contrib/aur/PKGBUILD`) does install files for the whole system:
+the unit and its enablement link under `/usr/lib/systemd/user/`, the portal routing file
+in `/etc/xdg/xdg-desktop-portal/` and the `.portal` file under
+`/usr/share/xdg-desktop-portal/`. Only the maintainer installs it. `contrib/systemd/
+midgard-session.service` (Stage 8) is a *user* unit — a manual install puts it in the
+user's own folders and uses `systemctl --user`, never anything under `/etc`.
 
 ## The nested-niri testing rule (binding, with this repo's logind caveat)
 

@@ -11,8 +11,8 @@
 //!   small tokio runtime of its own. A disk that hangs blocks only this module.
 //! - It is not in `main.rs`'s `JoinSet`, whose rule is "a task that ends takes
 //!   the daemon down". A thread that ends, or panics, ends alone: the user has
-//!   no wallpaper and is still protected. For a panic this needs Cargo's default
-//!   `panic = "unwind"`; with `"abort"` it would end the daemon.
+//!   no wallpaper and is still protected. A panic gives one warning
+//!   ([`contain`], which also says what that needs).
 //! - It gets nothing from the other modules and gives them nothing.
 //!
 //! # How `swaybg` ends when the daemon does (teaching note)
@@ -44,6 +44,7 @@ use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::task::Poll;
 use std::time::Duration;
 
 use midgard_config::{Config, ConfigError, Event, Wallpaper, Watcher};
@@ -78,16 +79,32 @@ pub fn start() {
     let started = std::thread::Builder::new()
         .name("wallpaper".into())
         .spawn(|| {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build();
-            match runtime {
-                Ok(runtime) => runtime.block_on(run(&Config::new())),
-                Err(error) => warn!(%error, "vordr: no wallpaper: could not start its runtime"),
-            }
+            contain(|| {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build();
+                match runtime {
+                    Ok(runtime) => runtime.block_on(run(&Config::new())),
+                    Err(error) => warn!(%error, "vordr: no wallpaper: could not start its runtime"),
+                }
+            });
         });
     if let Err(error) = started {
         warn!(%error, "vordr: no wallpaper: could not start its thread");
+    }
+}
+
+/// Runs `work`. A panic stops here: it would end only this thread anyway, but
+/// without a line in the journal that says what is missing now.
+///
+/// This needs Cargo's default `panic = "unwind"`. With `"abort"` there is
+/// nothing to catch, and a panic here would end the daemon, locking included.
+fn contain(work: impl FnOnce() + std::panic::UnwindSafe) {
+    if std::panic::catch_unwind(work).is_err() {
+        warn!(
+            "vordr: the wallpaper part has panicked — there is no wallpaper until the daemon is \
+             restarted; idle, sleep and locking are not affected"
+        );
     }
 }
 
@@ -146,6 +163,11 @@ async fn show<L: Launcher>(mut wanted: watch::Receiver<Wallpaper>, launcher: L) 
                     Err(_gone) => return,
                 },
                 how = exited(&mut painter.current) => painter.crashed(&how),
+                // Waiting for an old one that ends by itself keeps it from
+                // staying as a zombie.
+                gone = any_exited(&mut painter.older) => {
+                    painter.older.remove(gone);
+                }
                 () = at(painter.restart_at) => painter.restart().await,
                 () = at(painter.retire_at) => painter.retire().await,
             }
@@ -221,8 +243,10 @@ impl<L: Launcher> Painter<L> {
         self.image = Some(image);
         self.started = Instant::now();
         self.restart_at = None;
+        // Not the oldest: that one is the most sure to have its image on the
+        // screen, and without it the bare background could show.
         if self.older.len() > MAX_OLDER {
-            self.older.remove(0).stop().await;
+            self.older.remove(1).stop().await;
         }
         self.retire_at = (!self.older.is_empty()).then(|| self.started + OVERLAP);
         true
@@ -277,6 +301,26 @@ async fn exited<P: Process>(process: &mut Option<P>) -> String {
         Some(process) => process.exited().await,
         None => std::future::pending().await,
     }
+}
+
+/// Waits for one of `processes` to end by itself, and says which; forever if
+/// there is none.
+async fn any_exited<P: Process>(processes: &mut [P]) -> usize {
+    // Teaching note: the futures are made once and live as long as this one, so
+    // that the wake-up each has registered is not lost between two polls.
+    let mut waits: Vec<_> = processes
+        .iter_mut()
+        .map(|process| Box::pin(process.exited()))
+        .collect();
+    std::future::poll_fn(|context| {
+        for (index, wait) in waits.iter_mut().enumerate() {
+            if wait.as_mut().poll(context).is_ready() {
+                return Poll::Ready(index);
+            }
+        }
+        Poll::Pending
+    })
+    .await
 }
 
 /// Waits until `time`; forever if there is none.
@@ -382,6 +426,7 @@ mod tests {
     use tokio::time::sleep;
 
     use super::*;
+    use crate::modules::logged::Log;
 
     /// Every fake `swaybg` started, in order.
     #[derive(Clone, Default)]
@@ -392,6 +437,8 @@ mod tests {
         at: Instant,
         up: RefCell<bool>,
         crash: Notify,
+        /// Somebody waited for its end, so it is not a zombie.
+        reaped: RefCell<bool>,
     }
 
     struct FakeProcess(Rc<Started>);
@@ -408,6 +455,7 @@ mod tests {
                 at: Instant::now(),
                 up: RefCell::new(true),
                 crash: Notify::new(),
+                reaped: RefCell::new(false),
             });
             self.0.borrow_mut().push(Rc::clone(&started));
             Ok(FakeProcess(started))
@@ -417,6 +465,7 @@ mod tests {
     impl Process for FakeProcess {
         async fn exited(&mut self) -> String {
             self.0.crash.notified().await;
+            *self.0.reaped.borrow_mut() = true;
             "fake: crashed".into()
         }
 
@@ -524,7 +573,8 @@ mod tests {
             for n in 1..=8 {
                 rig.set(Some(&format!("/{n}"))).await;
             }
-            assert_eq!(rig.up(), ["/5", "/6", "/7", "/8"]);
+            // "/0" is the one whose image is on the screen for sure.
+            assert_eq!(rig.up(), ["/0", "/6", "/7", "/8"]);
 
             sleep(OVERLAP).await;
             settle().await;
@@ -632,6 +682,44 @@ mod tests {
             assert_eq!(rig.up(), ["/a"]);
         })
         .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_old_one_that_ends_after_the_last_restart_is_waited_for() {
+        play(Some("/a"), async |rig| {
+            rig.set(Some("/b")).await;
+            for wait in [1, 2, 4, 8, 16] {
+                rig.crash().await;
+                sleep(Duration::from_secs(wait)).await;
+                settle().await;
+            }
+            rig.crash().await;
+            assert_eq!(rig.up(), ["/a"]);
+
+            let old = Rc::clone(&rig.fake.0.borrow()[0]);
+            *old.up.borrow_mut() = false;
+            old.crash.notify_one();
+            settle().await;
+
+            assert!(*old.reaped.borrow(), "it would stay a zombie");
+            assert_eq!(rig.starts(), 7, "an old image is not started again");
+        })
+        .await;
+    }
+
+    #[test]
+    fn a_panic_in_the_module_gives_one_warning_and_goes_no_further() {
+        let (log, _guard) = Log::capture();
+
+        contain(|| panic!("a bad wallpaper"));
+
+        let warnings = log.warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:#?}");
+        assert!(warnings[0].contains("no wallpaper"), "{warnings:#?}");
+        assert!(
+            warnings[0].contains("locking are not affected"),
+            "{warnings:#?}"
+        );
     }
 
     #[tokio::test(start_paused = true)]

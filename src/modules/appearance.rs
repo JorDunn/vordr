@@ -31,8 +31,9 @@
 //! Colors are not worth a missed lock. [`start`] therefore gives this module a
 //! thread and a runtime of its own, and `main.rs` neither waits for it nor
 //! watches it. When it ends, for whatever reason, there is one warning in the
-//! journal, and idle, sleep and locking carry on. This is the one exception to
-//! the rule that a module's end takes the process down (`CLAUDE.md`).
+//! journal, and idle, sleep and locking carry on. This module and `wallpaper.rs`
+//! are the exceptions to the rule that a module's end takes the process down
+//! (`CLAUDE.md`).
 
 use std::collections::HashMap;
 use std::sync::{Arc, PoisonError, RwLock};
@@ -115,6 +116,9 @@ const CONSEQUENCE: &str = "apps of other toolkits do not follow the Midgard mode
 /// Run `work` and report how it ended. A panic stops here. It would end only
 /// this thread anyway, but without a line in the journal that says what is
 /// missing now.
+///
+/// This needs Cargo's default `panic = "unwind"`. With `"abort"` there is
+/// nothing to catch, and a panic here would end the daemon, locking included.
 fn contain(work: impl FnOnce() -> Result<(), String> + std::panic::UnwindSafe) {
     let error = match std::panic::catch_unwind(work) {
         Ok(Ok(())) => return,

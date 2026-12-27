@@ -28,3 +28,44 @@ pub mod idle;
 pub mod inhibit;
 pub mod sleep;
 pub mod wallpaper;
+
+/// What this thread logs, for the tests of warnings.
+#[cfg(test)]
+pub(crate) mod logged {
+    use std::io;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    pub(crate) struct Log(Arc<Mutex<Vec<u8>>>);
+
+    impl Log {
+        /// Catches what this thread logs for as long as the guard lives.
+        pub(crate) fn capture() -> (Log, tracing::subscriber::DefaultGuard) {
+            let log = Log::default();
+            let writer = log.clone();
+            let subscriber = tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(move || writer.clone())
+                .finish();
+            (log, tracing::subscriber::set_default(subscriber))
+        }
+
+        pub(crate) fn warnings(&self) -> Vec<String> {
+            let bytes = self.0.lock().unwrap().clone();
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            let warnings = text.lines().filter(|line| line.contains("WARN"));
+            warnings.map(str::to_string).collect()
+        }
+    }
+
+    impl io::Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+}

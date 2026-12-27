@@ -76,7 +76,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use midgard_config::Config;
+use midgard_config::{Config, ConfigError};
 use serde::de::{Deserialize, Deserializer, IgnoredAny, MapAccess, Visitor};
 
 /// The table in `config.toml` that belongs to this daemon.
@@ -175,9 +175,42 @@ impl SessionConfig {
             return (Self::default(), vec![warning]);
         }
         match loaded.settings {
-            Some(table) => table.resolve(),
+            Some(table) => {
+                let (config, mut warnings) = table.resolve();
+                if !warnings.is_empty() {
+                    let path = path_of(file);
+                    for warning in &mut warnings {
+                        *warning = format!("{path}: {warning}");
+                    }
+                }
+                (config, warnings)
+            }
             None => (Self::default(), leftover().into_iter().collect()),
         }
+    }
+}
+
+/// The full path of the file that `[session]` was read from.
+///
+/// Teaching note: `midgard-config` names the file only in its errors, and keeps
+/// the rules for where it is to itself. So this loads the table once more as a
+/// type that no value fits, and takes the path from the error. It runs only
+/// when there is something to warn about. The plain name is for the case that
+/// the file is gone by then.
+fn path_of(file: &Config) -> String {
+    match file.load::<NoFit>(TABLE).error {
+        Some(ConfigError::Value { path, .. }) => path.display().to_string(),
+        _ => "config.toml".to_string(),
+    }
+}
+
+/// A settings type that refuses every table: see [`path_of`].
+#[derive(Default)]
+struct NoFit;
+
+impl<'de> Deserialize<'de> for NoFit {
+    fn deserialize<D: Deserializer<'de>>(_: D) -> Result<Self, D::Error> {
+        Err(serde::de::Error::custom("never fits"))
     }
 }
 
@@ -260,7 +293,7 @@ impl SessionTable {
             Some(Field(bad)) => {
                 let reason = bad.err().unwrap_or_else(|| "the command is empty".into());
                 warnings.push(format!(
-                    "config.toml: [{TABLE}] locker: {reason} — using the default \
+                    "[{TABLE}] locker: {reason} — using the default \
                      \"{DEFAULT_LOCKER}\""
                 ));
                 None
@@ -275,7 +308,7 @@ impl SessionTable {
             Some(Field(Ok(on))) => on,
             Some(Field(Err(reason))) => {
                 warnings.push(format!(
-                    "config.toml: [{TABLE}] lock-before-sleep: {reason} — using the default true"
+                    "[{TABLE}] lock-before-sleep: {reason} — using the default true"
                 ));
                 true
             }
@@ -286,7 +319,7 @@ impl SessionTable {
             Some(Field(Ok(idle))) => idle,
             Some(Field(Err(reason))) => {
                 warnings.push(format!(
-                    "config.toml: [{TABLE}] idle: {reason} — both idle actions stay off"
+                    "[{TABLE}] idle: {reason} — both idle actions stay off"
                 ));
                 IdleTable::new()
             }
@@ -314,7 +347,7 @@ fn take_secs(idle: &mut IdleTable, name: &str, warnings: &mut Vec<String>) -> Op
         Err(reason) => reason,
     };
     warnings.push(format!(
-        "config.toml: [{TABLE}.idle] {name} is not a whole number of seconds above zero \
+        "[{TABLE}.idle] {name} is not a whole number of seconds above zero \
          ({reason}) — this idle action stays off"
     ));
     None
