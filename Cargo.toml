@@ -29,10 +29,8 @@ license = "MIT OR Apache-2.0"
 #   - `process`: `tokio::process` for spawning the locker (never blocks the
 #     event loop, never parses output — Architecture's spawn-hygiene rule)
 #     and for `niri msg action power-off-monitors`.
-# `net` is deliberately not listed directly: zbus's own `tokio` feature (see
-# below) pulls whatever socket I/O it needs, and Cargo unifies features
-# across the graph — declaring it again here would just be a redundant
-# no-op, not a smaller build.
+#   - `net`: `AsyncFd`, which waits for inotify events on the theme files. zbus's
+#     own `tokio` feature turns `net` on too, so this adds nothing to the build.
 tokio = { version = "1", default-features = false, features = [
     "rt-multi-thread",
     "macros",
@@ -40,6 +38,7 @@ tokio = { version = "1", default-features = false, features = [
     "time",
     "sync",
     "process",
+    "net",
 ] }
 # D-Bus. Survey (2026-08-02) of the two live options:
 #   - `dbus` (diwic/dbus-rs, dual MIT/Apache-2.0) — bindings to the system
@@ -81,14 +80,22 @@ wayland-client = "0.31"
 #     so this crate has no path rules or TOML parser of its own. Alternative:
 #     read the file here with `toml`, which leaves two copies of the rules for
 #     where the file is. Its `watch` and `state` features stay off (settings
-#     are read once, at startup), so no inotify or SQLite is compiled.
+#     are read once, at startup), so no SQLite is compiled.
 #   - It is not on crates.io, hence the git tag. The repository also holds the
 #     design system, but these two crates pull in no iced and no UI.
-midgard-config = { git = "https://github.com/JorDunn/libmidgard", tag = "libmidgard-v2.4.1", version = "2.4.1" }
-# For `paths::config_dir`, which names the new file in the warning about an old
-# `session.toml`. `midgard-config` depends on it but does not export it. The
-# two tags must move together, so that Cargo builds one copy.
-midgard-theme = { git = "https://github.com/JorDunn/libmidgard", tag = "libmidgard-v2.4.1", version = "2.4.1" }
+midgard-config = { git = "https://github.com/JorDunn/libmidgard", tag = "libmidgard-v2.5.0", version = "2.5.0" }
+# Two uses: `paths::config_dir` names the new file in the warning about an old
+# `session.toml`, and `modules/appearance` reads the user's theme and mode for
+# other toolkits. It is plain data, with no GUI code. `midgard-config` depends
+# on it but does not export it. The two tags must move together, so that Cargo
+# builds one copy.
+midgard-theme = { git = "https://github.com/JorDunn/libmidgard", tag = "libmidgard-v2.5.0", version = "2.5.0" }
+# Tells `modules/appearance` when a theme file changes. `midgard-config` follows
+# only `config.toml`, and the watcher for `theme.toml` is in `libmidgard`, which
+# brings in iced. Alternative: look at the files on a timer, which wakes the
+# machine for nothing. The version is the one that both of those use. Without
+# its `stream` feature, because tokio's `AsyncFd` waits for the events.
+inotify = { version = "0.11", default-features = false }
 # `midgard-config` hands the table to a type that implements
 # `serde::Deserialize`. `config.rs` writes that trait by hand, so no `derive`
 # feature: a derived type fails as a whole on one bad value, which would throw
