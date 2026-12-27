@@ -89,9 +89,11 @@ needs the other.
   process**: a failed allocation aborts, and `catch_unwind` does not help. The daemon starts
   itself with `--convert-login-wallpaper`, and that process sets hard limits on its memory,
   time and output before it reads a byte (`login_wallpaper/convert.rs`). After an update of
-  `image` or a decoder, measure the memory again. **Every run and test of the daemon needs a
-  scratch folder in `VORDR_LOGIN_WALLPAPERS_DIR`**, or it writes to and deletes from the real
-  one, and no inherited `MIDGARD_STATE_DIR` or `XDG_STATE_HOME`.
+  `image` or a decoder, measure the memory again. **Every call that asks the disk about the
+  image goes through `login_wallpaper/disk.rs`**: on a network mount that hangs it never
+  returns, and the module must still notice that sharing was turned off. **Every run and
+  test of the daemon needs a scratch folder in `VORDR_LOGIN_WALLPAPERS_DIR`**, or it writes
+  to and deletes from the real one, and no inherited `MIDGARD_STATE_DIR` or `XDG_STATE_HOME`.
 - `niri_files.rs` writes `midgard-outputs.kdl` and `midgard.kdl` into the user's niri
   folder, and no other file there except a backup of a file that Midgard did not write.
   Text from `config.toml` must go through `quote` in `niri_files/render.rs`: unescaped, it

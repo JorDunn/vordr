@@ -23,13 +23,15 @@
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Seek, Write};
 use std::os::fd::AsFd;
-use std::process::{ExitCode, Stdio};
+use std::os::unix::process::ExitStatusExt;
+use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageDecoder, ImageError, ImageReader, Limits};
-use rustix::process::{DumpableBehavior, Resource, Rlimit};
+use rustix::process::{DumpableBehavior, Resource, Rlimit, Signal};
+use tokio::io::{AsyncRead, AsyncReadExt};
 
 use super::shelf::MAX_BYTES;
 use crate::modules::child::end_with_this_thread;
@@ -58,6 +60,13 @@ const WORK: Duration = Duration::from_secs(60);
 /// lets all others go first.
 const TIME: Duration = Duration::from_secs(180);
 
+/// How much of its error output the daemon keeps, in bytes. Our own messages are
+/// far shorter.
+const MOST_ERROR_OUTPUT: u64 = 4096;
+
+/// What Rust writes before it ends a process that got no memory.
+const OUT_OF_MEMORY: &str = "memory allocation of";
+
 /// The first one that gives a file within the greeter's limit is used. The first
 /// does for all but the noisiest pictures.
 const QUALITIES: [u8; 3] = [90, 75, 50];
@@ -80,30 +89,59 @@ impl Converter for Program {
     async fn convert(&self, source: File, target: File) -> Result<(), String> {
         // Not the path of the program: after an upgrade that is another version,
         // or nothing. This leads to the one that is running.
-        let mut command = std::process::Command::new("/proc/self/exe");
+        let mut command = Command::new("/proc/self/exe");
         command.arg(FLAG).env_clear();
-        command.stdin(source).stdout(target).stderr(Stdio::piped());
+        command.stdin(source).stdout(target);
         end_with_this_thread(&mut command);
-        // Teaching note: when the time is up or this future is dropped, the
-        // child is dropped with it, and `kill_on_drop` stops the process.
-        let child = tokio::process::Command::from(command)
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|error| format!("the process for it did not start: {error}"))?;
-        let ended = tokio::time::timeout(TIME, child.wait_with_output())
-            .await
-            .map_err(|_| format!("it took more than {} seconds", TIME.as_secs()))?
-            .map_err(|error| format!("the process for it was lost: {error}"))?;
-        match ended.status.code() {
-            Some(0) => Ok(()),
-            // Our own message. Anything else comes from a panic or the kernel.
-            Some(1) => Err(String::from_utf8_lossy(&ended.stderr).trim().to_string()),
-            _ => Err(format!(
-                "it is damaged or too large, the process that reads it failed ({})",
-                ended.status
-            )),
-        }
+        run_to_end(command).await
     }
+}
+
+/// Runs the other process, and says why it failed.
+async fn run_to_end(mut command: Command) -> Result<(), String> {
+    let lost = |error: io::Error| format!("the process for it was lost: {error}");
+    command.stderr(Stdio::piped());
+    // Teaching note: when the time is up or this future is dropped, the child is
+    // dropped with it, and `kill_on_drop` stops the process.
+    let mut child = tokio::process::Command::from(command)
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|error| format!("the process for it did not start: {error}"))?;
+    let errors = child.stderr.take();
+    let ended = async {
+        let output = match errors {
+            Some(errors) => start_of(errors).await?,
+            None => String::new(),
+        };
+        Ok((output, child.wait().await?))
+    };
+    let (output, status) = tokio::time::timeout(TIME, ended)
+        .await
+        .map_err(|_| format!("it took more than {} seconds", TIME.as_secs()))?
+        .map_err(lost)?;
+    match status.code() {
+        Some(0) => Ok(()),
+        // Our own message. Anything else comes from a panic or the kernel.
+        Some(1) => Err(output.trim().to_string()),
+        None if status.signal() == Some(Signal::ABORT.as_raw())
+            && output.contains(OUT_OF_MEMORY) =>
+        {
+            Err(too_large())
+        }
+        _ => Err(format!(
+            "it is damaged or too large, the process that reads it failed ({status})"
+        )),
+    }
+}
+
+/// The first [`MOST_ERROR_OUTPUT`] bytes of `stream`. The rest is read as well,
+/// because the process would otherwise wait for a reader, but not kept.
+async fn start_of(stream: impl AsyncRead + Unpin) -> io::Result<String> {
+    let mut start = Vec::new();
+    let mut stream = stream.take(MOST_ERROR_OUTPUT);
+    stream.read_to_end(&mut start).await?;
+    tokio::io::copy(&mut stream.into_inner(), &mut tokio::io::sink()).await?;
+    Ok(String::from_utf8_lossy(&start).into_owned())
 }
 
 // ============================================================================
@@ -180,8 +218,10 @@ fn decode(source: impl BufRead + Seek) -> Result<DynamicImage, ImageError> {
     let mut reader = ImageReader::new(source).with_guessed_format()?;
     let mut limits = Limits::default();
     limits.max_alloc = Some(DECODER_MEMORY);
-    reader.limits(limits);
+    reader.limits(limits.clone());
     let mut decoder = reader.into_decoder()?;
+    // The decoder does not count the pixels that it is going to give.
+    limits.reserve(decoder.total_bytes())?;
     let orientation = decoder.orientation()?;
     let mut image = DynamicImage::from_decoder(decoder)?;
     // Before the pixels are made fewer, or colors that nobody sees would get
@@ -193,13 +233,19 @@ fn decode(source: impl BufRead + Seek) -> Result<DynamicImage, ImageError> {
     Ok(image)
 }
 
+fn too_large() -> String {
+    format!(
+        "it is too large, only {} MiB may be used for it",
+        MEMORY / MIB
+    )
+}
+
 fn explain(error: ImageError) -> String {
     match error {
-        ImageError::Limits(_) => {
-            format!(
-                "it is too large, only {} MiB may be used for it",
-                MEMORY / MIB
-            )
+        ImageError::Limits(_) => too_large(),
+        // The JPEG decoder has no kind of error for this, only a text.
+        ImageError::Decoding(error) if error.to_string().contains("Could not allocate") => {
+            too_large()
         }
         ImageError::Unsupported(_) => "it is not a JPEG, PNG or WebP image that can be read".into(),
         error => format!("it cannot be read as an image: {error}"),

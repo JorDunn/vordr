@@ -3,6 +3,8 @@ use std::io::{Read as _, Write as _};
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::PermissionsExt;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 
 use tokio::time::Instant;
 
@@ -60,9 +62,14 @@ impl Scratch {
         std::fs::read_dir(self.shelf()).unwrap().count()
     }
 
-    fn keeper(&self, converter: &Fake) -> Keeper<Fake> {
+    fn keeper(&self, converter: &Fake) -> Keeper<Fake, System> {
         let record = self.0.join("state/record");
-        Keeper::new(Shelf::at(&self.shelf()), Some(record), converter.clone())
+        Keeper::new(
+            Shelf::at(&self.shelf()),
+            Some(record),
+            converter.clone(),
+            System,
+        )
     }
 
     fn set_mode(&self, mode: u32) {
@@ -80,8 +87,15 @@ impl Drop for Scratch {
     }
 }
 
+impl<D: Disk> Keeper<Fake, D> {
+    /// One round of `serve`, without waiting for a change.
+    async fn bring_once(&mut self, image: &Path) -> Result<(), String> {
+        self.bring(image, &mut Changes::of(image)).await
+    }
+}
+
 /// Runs `serve` until it waits for a change.
-async fn serve(keeper: &mut Keeper<Fake>, wish: &Wish) {
+async fn serve(keeper: &mut Keeper<Fake, System>, wish: &Wish) {
     // The clock is a fake one, so this costs no real time.
     let long = Duration::from_secs(600);
     tokio::time::timeout(long, keeper.serve(wish))
@@ -113,7 +127,7 @@ async fn a_folder_that_never_comes_gives_one_warning_after_a_minute() {
     let (log, _guard) = Log::capture();
 
     let start = Instant::now();
-    keeper.bring(&image).await.unwrap_err();
+    keeper.bring_once(&image).await.unwrap_err();
     assert_eq!(start.elapsed(), Duration::from_secs(60));
     // The settings change twice more.
     serve(&mut keeper, &Wish::Image(image.clone())).await;
@@ -141,15 +155,15 @@ async fn an_unchanged_image_is_converted_once() {
     let scratch = Scratch::new("once");
     let image = scratch.image("a", "a");
     let fake = Fake::default();
-    scratch.keeper(&fake).bring(&image).await.unwrap();
+    scratch.keeper(&fake).bring_once(&image).await.unwrap();
 
     // Another start, with only the note to go by.
-    scratch.keeper(&fake).bring(&image).await.unwrap();
+    scratch.keeper(&fake).bring_once(&image).await.unwrap();
     assert_eq!(fake.runs.get(), 1);
 
     // The copy was replaced or removed by somebody else.
     std::fs::remove_file(scratch.shelf().join("wallpaper")).unwrap();
-    scratch.keeper(&fake).bring(&image).await.unwrap();
+    scratch.keeper(&fake).bring_once(&image).await.unwrap();
     assert_eq!(fake.runs.get(), 2);
     assert_eq!(scratch.copy().as_deref(), Some("a"));
 }
@@ -164,7 +178,7 @@ async fn an_image_that_changes_while_it_is_read_is_read_again() {
     };
     let mut keeper = scratch.keeper(&fake);
 
-    let (brought, ()) = tokio::join!(keeper.bring(&image), async {
+    let (brought, ()) = tokio::join!(keeper.bring_once(&image), async {
         sleep(QUIET + Duration::from_secs(1)).await;
         assert_eq!(fake.runs.get(), 1);
         scratch.image("a", "the second");
@@ -182,7 +196,7 @@ async fn an_image_that_is_still_written_is_not_read() {
     let fake = Fake::default();
     let mut keeper = scratch.keeper(&fake);
 
-    let (brought, ()) = tokio::join!(keeper.bring(&image), async {
+    let (brought, ()) = tokio::join!(keeper.bring_once(&image), async {
         let mut file = File::options().append(true).open(&image).unwrap();
         for _ in 0..10 {
             sleep(QUIET / 2).await;
@@ -230,15 +244,15 @@ async fn when_the_new_image_fails_only_a_copy_of_the_same_path_stays() {
     let good = scratch.image("good", "good");
     let bad = scratch.image("bad", "bad");
     let mut keeper = scratch.keeper(&Fake::default());
-    keeper.bring(&good).await.unwrap();
+    keeper.bring_once(&good).await.unwrap();
 
     // New content that is no use.
     scratch.image("good", "bad");
-    let why = keeper.bring(&good).await.unwrap_err();
+    let why = keeper.bring_once(&good).await.unwrap_err();
     assert!(why.contains("keeps the last copy"), "{why}");
     assert_eq!(scratch.copy().as_deref(), Some("good"));
 
-    let why = keeper.bring(&bad).await.unwrap_err();
+    let why = keeper.bring_once(&bad).await.unwrap_err();
     assert!(why.contains("no image of yours"), "{why}");
     assert_eq!(scratch.names(), 0);
 }
@@ -251,7 +265,7 @@ async fn a_copy_of_unknown_origin_does_not_stay_when_the_image_fails() {
 
     scratch
         .keeper(&Fake::default())
-        .bring(&missing)
+        .bring_once(&missing)
         .await
         .unwrap_err();
 
@@ -263,7 +277,7 @@ async fn a_copy_that_cannot_be_removed_gives_a_warning_and_is_tried_again() {
     let scratch = Scratch::new("stuck");
     let image = scratch.image("a", "a");
     let mut keeper = scratch.keeper(&Fake::default());
-    keeper.bring(&image).await.unwrap();
+    keeper.bring_once(&image).await.unwrap();
     let (log, _guard) = Log::capture();
 
     scratch.set_mode(0o500);
@@ -289,6 +303,433 @@ async fn unknown_settings_change_nothing() {
     serve(&mut scratch.keeper(&Fake::default()), &Wish::Unknown).await;
 
     assert_eq!(scratch.copy().as_deref(), Some("old"));
+}
+
+/// Follows `settings` with `keeper` for as long as `script` takes.
+async fn follow_during(settings: &Settings, keeper: Keeper<Fake, impl Disk>, script: impl Future) {
+    tokio::select! {
+        () = run(settings.subscribe(), keeper) => panic!("it ended by itself"),
+        _ = script => {}
+    }
+}
+
+fn sharing(image: &Path) -> Read<Wallpaper> {
+    let mut settings = Wallpaper::default();
+    settings.login_screen_path = Some(image.to_path_buf());
+    Read::Good(settings)
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_copy_of_another_image_goes_in_time_although_the_new_one_keeps_changing() {
+    let scratch = Scratch::new("restless");
+    let old = scratch.image("old", "old");
+    let new = scratch.image("new", "1");
+    let fake = Fake::default();
+    let mut keeper = scratch.keeper(&fake);
+    keeper.bring_once(&old).await.unwrap();
+    let (log, _guard) = Log::capture();
+
+    let settings = Settings::new(sharing(&new));
+    follow_during(&settings, keeper, async {
+        let mut file = File::options().append(true).open(&new).unwrap();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(30) {
+            sleep(QUIET * 6 / 10).await;
+            file.write_all(b"1").unwrap();
+            if start.elapsed() < Duration::from_secs(9) {
+                assert_eq!(scratch.copy().as_deref(), Some("old"));
+            } else if start.elapsed() > Duration::from_secs(11) {
+                assert_eq!(scratch.names(), 0, "after {:?}", start.elapsed());
+            }
+        }
+        assert_eq!(fake.runs.get(), 1);
+        let warnings = log.warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:#?}");
+        assert!(warnings[0].contains("not ready"), "{warnings:#?}");
+
+        // It holds still at last.
+        sleep(Duration::from_secs(5)).await;
+        assert!(scratch.copy().unwrap().starts_with("11"));
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn more_changes_of_the_settings_give_the_old_copy_no_more_time() {
+    let scratch = Scratch::new("undecided");
+    let old = scratch.image("old", "old");
+    let images = [scratch.image("b", "b"), scratch.image("c", "c")];
+    let mut keeper = scratch.keeper(&Fake {
+        time: Duration::from_secs(5),
+        ..Fake::default()
+    });
+    keeper.bring_once(&old).await.unwrap();
+
+    let settings = Settings::new(sharing(&images[0]));
+    follow_during(&settings, keeper, async {
+        for image in images.iter().cycle().take(6) {
+            settings.send_replace(sharing(image));
+            sleep(Duration::from_secs(2)).await;
+        }
+        assert_eq!(scratch.copy(), None);
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_copy_gets_its_own_time_when_the_image_changes_twice() {
+    let scratch = Scratch::new("twice");
+    let [a, b, c] = ["a", "b", "c"].map(|name| scratch.image(name, name));
+    let mut keeper = scratch.keeper(&Fake {
+        time: Duration::from_secs(5),
+        ..Fake::default()
+    });
+    keeper.bring_once(&a).await.unwrap();
+    let (log, _guard) = Log::capture();
+
+    let settings = Settings::new(sharing(&b));
+    follow_during(&settings, keeper, async {
+        sleep(OLD_COPY_STAYS * 2).await;
+        assert_eq!(scratch.copy().as_deref(), Some("b"));
+
+        settings.send_replace(sharing(&c));
+        sleep(Duration::from_secs(4)).await;
+        assert_eq!(scratch.copy().as_deref(), Some("b"), "c is not ready yet");
+        sleep(Duration::from_secs(4)).await;
+        assert_eq!(scratch.copy().as_deref(), Some("c"));
+    })
+    .await;
+    assert_eq!(log.warnings(), [""; 0]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_copy_that_was_wanted_again_gets_its_full_time() {
+    let scratch = Scratch::new("back");
+    let [a, b] = ["a", "b"].map(|name| scratch.image(name, name));
+    let mut keeper = scratch.keeper(&Fake {
+        time: Duration::from_secs(5),
+        ..Fake::default()
+    });
+    keeper.bring_once(&a).await.unwrap();
+    let (log, _guard) = Log::capture();
+
+    let settings = Settings::new(sharing(&b));
+    follow_during(&settings, keeper, async {
+        for image in [&a, &b] {
+            sleep(Duration::from_secs(4)).await;
+            settings.send_replace(sharing(image));
+            sleep(OLD_COPY_STAYS).await;
+        }
+        assert_eq!(scratch.copy().as_deref(), Some("b"));
+    })
+    .await;
+    assert_eq!(log.warnings(), [""; 0]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_old_copy_that_could_not_be_deleted_in_time_is_tried_again() {
+    let scratch = Scratch::new("retry");
+    let old = scratch.image("old", "old");
+    let new = scratch.image("new", "new");
+    let mut keeper = scratch.keeper(&Fake {
+        time: Duration::from_secs(100),
+        ..Fake::default()
+    });
+    keeper.bring_once(&old).await.unwrap();
+    let (log, _guard) = Log::capture();
+
+    let settings = Settings::new(sharing(&new));
+    follow_during(&settings, keeper, async {
+        // The new copy has been started by then.
+        sleep(Duration::from_secs(5)).await;
+        scratch.set_mode(0o500);
+        if File::create(scratch.shelf().join("probe")).is_ok() {
+            return; // Root may do everything, so there is nothing to test.
+        }
+        sleep(OLD_COPY_STAYS * 3).await;
+        assert_eq!(scratch.copy().as_deref(), Some("old"));
+        let warnings = log.warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:#?}");
+        assert!(warnings[0].contains("tried again"), "{warnings:#?}");
+
+        scratch.set_mode(0o700);
+        sleep(OLD_COPY_STAYS).await;
+        assert_eq!(scratch.copy(), None);
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_new_image_still_arrives_after_the_old_copy_has_gone() {
+    let scratch = Scratch::new("slow");
+    let old = scratch.image("old", "old");
+    let new = scratch.image("new", "new");
+    let mut keeper = scratch.keeper(&Fake {
+        time: Duration::from_secs(20),
+        ..Fake::default()
+    });
+    keeper.bring_once(&old).await.unwrap();
+
+    let settings = Settings::new(sharing(&new));
+    follow_during(&settings, keeper, async {
+        sleep(Duration::from_secs(15)).await;
+        assert_eq!(scratch.copy(), None);
+        sleep(Duration::from_secs(10)).await;
+        assert_eq!(scratch.copy().as_deref(), Some("new"));
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_leftover_that_cannot_be_deleted_does_not_keep_the_copy_on_show() {
+    let scratch = Scratch::new("leftover");
+    std::fs::write(scratch.shelf().join("wallpaper"), "old").unwrap();
+    // A folder is not deleted like a file. Files on both sides of it by name.
+    std::fs::create_dir(scratch.shelf().join(".wallpaper.5")).unwrap();
+    for name in [".wallpaper.1", ".wallpaper.9"] {
+        std::fs::write(scratch.shelf().join(name), "half").unwrap();
+    }
+    let (log, _guard) = Log::capture();
+
+    serve(&mut scratch.keeper(&Fake::default()), &Wish::Nothing).await;
+
+    assert_eq!(scratch.copy(), None);
+    assert_eq!(scratch.names(), 1, "only the folder is left");
+    let warnings = log.warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:#?}");
+    assert!(warnings[0].contains("unfinished"), "{warnings:#?}");
+    assert!(!warnings[0].contains("still shows"), "{warnings:#?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unfinished_file_goes_at_the_next_start_whatever_the_settings_say() {
+    let scratch = Scratch::new("unfinished");
+    let image = scratch.image("a", "a");
+    let fake = Fake::default();
+    scratch.keeper(&fake).bring_once(&image).await.unwrap();
+
+    for settings in [sharing(&image), Read::Unread] {
+        std::fs::write(scratch.shelf().join(".wallpaper.77"), "half").unwrap();
+        follow_during(&Settings::new(settings), scratch.keeper(&fake), async {
+            sleep(Duration::from_secs(5)).await;
+        })
+        .await;
+        assert_eq!(scratch.names(), 1);
+        assert_eq!(scratch.copy().as_deref(), Some("a"));
+    }
+    assert_eq!(fake.runs.get(), 1, "it was up to date");
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_is_deleted_through_a_link_in_place_of_the_folder() {
+    let scratch = Scratch::new("through");
+    let image = scratch.image("a", "a");
+    std::fs::write(scratch.shelf().join("wallpaper"), "theirs").unwrap();
+    std::fs::write(scratch.shelf().join(".wallpaper.77"), "theirs").unwrap();
+    let link = scratch.0.join("link");
+    std::os::unix::fs::symlink(scratch.shelf(), &link).unwrap();
+
+    for settings in [Read::Good(Wallpaper::default()), sharing(&image)] {
+        let (log, _guard) = Log::capture();
+        let mut keeper = scratch.keeper(&Fake::default());
+        keeper.shelf = Shelf::at(&link);
+        follow_during(&Settings::new(settings), keeper, async {
+            sleep(Duration::from_secs(100)).await;
+        })
+        .await;
+        assert_eq!(scratch.names(), 2);
+        let warnings = log.warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:#?}");
+        assert!(warnings[0].contains("not a folder"), "{warnings:#?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_image_that_is_the_copy_itself_gives_one_warning_and_no_copying() {
+    let scratch = Scratch::new("itself");
+    let link = scratch.0.join("link");
+    std::os::unix::fs::symlink("shelf/wallpaper", &link).unwrap();
+
+    for image in [scratch.shelf().join("wallpaper"), link] {
+        std::fs::write(scratch.shelf().join("wallpaper"), "old").unwrap();
+        let (log, _guard) = Log::capture();
+        let fake = Fake::default();
+        follow_during(
+            &Settings::new(sharing(&image)),
+            scratch.keeper(&fake),
+            async {
+                sleep(Duration::from_secs(100)).await;
+            },
+        )
+        .await;
+        assert_eq!(fake.runs.get(), 0);
+        let warnings = log.warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:#?}");
+        assert!(warnings[0].contains("the copy itself"), "{warnings:#?}");
+    }
+}
+
+/// A disk where each call about an image named "hung" waits for [`answer`].
+///
+/// [`answer`]: HungDisk::answer
+#[derive(Clone, Default)]
+struct HungDisk {
+    answers: Arc<(Mutex<bool>, Condvar)>,
+    hanging: Arc<AtomicUsize>,
+}
+
+impl HungDisk {
+    fn answer(&self) {
+        *self.answers.0.lock().unwrap() = true;
+        self.answers.1.notify_all();
+    }
+
+    async fn wait_for_calls(&self, count: usize) {
+        let start = std::time::Instant::now();
+        while self.hanging.load(Ordering::SeqCst) < count {
+            assert!(start.elapsed() < Duration::from_secs(10), "no call came");
+            tokio::task::yield_now().await;
+        }
+    }
+}
+
+impl Disk for HungDisk {
+    fn call<T>(&self, image: &Path, call: impl FnOnce(&Path) -> T) -> T {
+        if image.ends_with("hung") {
+            self.hanging.fetch_add(1, Ordering::SeqCst);
+            // Not for ever, so that a mistake makes a test fail, not hang.
+            let most = Duration::from_secs(20);
+            let answers = self.answers.0.lock().unwrap();
+            let waited = self
+                .answers
+                .1
+                .wait_timeout_while(answers, most, |yes| !*yes);
+            drop(waited.unwrap());
+            self.hanging.fetch_sub(1, Ordering::SeqCst);
+        }
+        call(image)
+    }
+}
+
+/// Lets go of the threads when the test ends, also when it fails: the runtime
+/// waits for them.
+struct AnswerAtEnd(HungDisk);
+
+impl Drop for AnswerAtEnd {
+    fn drop(&mut self) {
+        self.0.answer();
+    }
+}
+
+/// With an old copy, and a disk that hangs for the image "hung".
+async fn hung_keeper(scratch: &Scratch, fake: &Fake) -> (Keeper<Fake, HungDisk>, AnswerAtEnd) {
+    let old = scratch.image("old", "old");
+    scratch.image("hung", "hung");
+    scratch.keeper(fake).bring_once(&old).await.unwrap();
+    let disk = HungDisk::default();
+    let shelf = Shelf::at(&scratch.shelf());
+    let record = Some(scratch.0.join("state/record"));
+    let keeper = Keeper::new(shelf, record, fake.clone(), disk.clone());
+    (keeper, AnswerAtEnd(disk))
+}
+
+/// On the real clock, which the module must not stop.
+#[tokio::test]
+async fn sharing_can_be_turned_off_while_the_disk_of_the_image_hangs() {
+    let scratch = Scratch::new("hung-off");
+    let (keeper, disk) = hung_keeper(&scratch, &Fake::default()).await;
+
+    let settings = Settings::new(sharing(&scratch.0.join("hung")));
+    follow_during(&settings, keeper, async {
+        disk.0.wait_for_calls(1).await;
+        assert_eq!(scratch.copy().as_deref(), Some("old"));
+
+        settings.send_replace(Read::Good(Wallpaper::default()));
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(disk.0.hanging.load(Ordering::SeqCst), 1);
+        assert_eq!(scratch.names(), 0);
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_old_copy_goes_in_time_while_the_disk_of_the_new_image_hangs() {
+    let scratch = Scratch::new("hung-old");
+    let (keeper, disk) = hung_keeper(&scratch, &Fake::default()).await;
+
+    let settings = Settings::new(sharing(&scratch.0.join("hung")));
+    follow_during(&settings, keeper, async {
+        disk.0.wait_for_calls(1).await;
+        // The clock does not go on by itself while a call hangs.
+        tokio::time::advance(OLD_COPY_STAYS - Duration::from_secs(1)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(scratch.copy().as_deref(), Some("old"));
+        tokio::time::advance(Duration::from_secs(2)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(scratch.copy(), None);
+
+        // The mount is back.
+        disk.0.answer();
+        sleep(Duration::from_secs(5)).await;
+        assert_eq!(scratch.copy().as_deref(), Some("hung"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn changes_of_the_settings_do_not_add_hanging_threads_without_limit() {
+    let scratch = Scratch::new("hung-many");
+    let (keeper, disk) = hung_keeper(&scratch, &Fake::default()).await;
+    let good = scratch.image("good", "good");
+
+    let settings = Settings::new(Read::Unread);
+    follow_during(&settings, keeper, async {
+        for change in 1..=3 * disk::MOST_CALLS {
+            settings.send_replace(sharing(&scratch.0.join("hung")));
+            disk.0.wait_for_calls(change.min(disk::MOST_CALLS)).await;
+            sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(disk.0.hanging.load(Ordering::SeqCst), disk::MOST_CALLS);
+
+        // Another image has to wait too, and gets its turn when the mount is back.
+        settings.send_replace(sharing(&good));
+        disk.0.answer();
+        sleep(QUIET * 3).await;
+        assert_eq!(scratch.copy().as_deref(), Some("good"));
+    })
+    .await;
+}
+
+/// The greeter could not read such a copy.
+#[test]
+fn a_copy_without_the_group_of_the_folder_is_not_put_in_place() {
+    let scratch = Scratch::new("group");
+    let own = rustix::process::getegid().as_raw();
+    // Without the setgid bit, a new file gets the group of the process. Root may
+    // give the folder any group, others only one that they are in.
+    let other = if rustix::process::geteuid().is_root() {
+        Some(own + 1)
+    } else {
+        let groups = rustix::process::getgroups().unwrap();
+        groups
+            .iter()
+            .map(|group| group.as_raw())
+            .find(|group| *group != own)
+    };
+    let Some(other) = other else {
+        // Not `eprintln!`, which the test runner hides when a test passes.
+        let note = "NOT TESTED, this user is in one group only: the group of the copy";
+        writeln!(std::io::stderr(), "{note}").unwrap();
+        return;
+    };
+    std::os::unix::fs::chown(scratch.shelf(), None, Some(other)).unwrap();
+
+    let part = Shelf::at(&scratch.shelf()).part().unwrap();
+    part.file().set_len(1).unwrap();
+    let why = part.put().unwrap_err().to_string();
+
+    assert!(why.contains("does not pass its group on"), "{why}");
+    assert_eq!(scratch.names(), 0);
 }
 
 #[test]

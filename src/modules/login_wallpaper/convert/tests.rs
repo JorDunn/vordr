@@ -80,6 +80,21 @@ fn what_is_not_an_image_of_these_formats_says_so() {
     }
 }
 
+/// Before the memory for its pixels is asked for.
+#[test]
+fn a_picture_with_too_many_pixels_says_so() {
+    let mut bytes = file(RgbImage::new(64, 64), ImageFormat::Jpeg);
+    let frame = bytes
+        .windows(2)
+        .position(|marker| marker == [0xFF, 0xC0])
+        .unwrap();
+    // The height and width: 1.2 GB of pixels.
+    for side in [frame + 5, frame + 7] {
+        bytes[side..side + 2].copy_from_slice(&20_000_u16.to_be_bytes());
+    }
+    assert_eq!(convert(Cursor::new(bytes)), Err(too_large()));
+}
+
 /// In the program itself a panic would end only the process that converts. But
 /// an error must come back as one, and no damage may make the test run away.
 #[test]
@@ -109,4 +124,30 @@ fn damaged_files_give_a_picture_or_an_error() {
         }
     }
     assert!(pictures > 0 && errors > 0, "{pictures} and {errors}");
+}
+
+fn shell(script: &str) -> Command {
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", script]);
+    command
+}
+
+#[tokio::test]
+async fn only_the_start_of_the_error_output_is_kept() {
+    let quiet = run_to_end(shell("echo ' no use ' >&2; exit 1")).await;
+    assert_eq!(quiet, Err("no use".into()));
+
+    // Far more than fits in a pipe, so it only ends if all of it is read.
+    let script = "head -c 3000000 /dev/zero | tr '\\0' x >&2; exit 1";
+    let loud = run_to_end(shell(script)).await.unwrap_err();
+    assert_eq!(loud.len() as u64, MOST_ERROR_OUTPUT);
+}
+
+#[tokio::test]
+async fn a_process_that_got_no_memory_is_told_from_one_that_failed() {
+    let script = "echo 'memory allocation of 900000000 bytes failed' >&2; kill -ABRT $$";
+    assert_eq!(run_to_end(shell(script)).await, Err(too_large()));
+
+    let why = run_to_end(shell("kill -ABRT $$")).await.unwrap_err();
+    assert!(why.contains("damaged or too large"), "{why}");
 }
