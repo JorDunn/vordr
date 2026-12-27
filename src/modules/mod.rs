@@ -18,14 +18,16 @@
 //! D-Bus name claim, feeding `idle`'s inhibit-active `watch` channel and
 //! never touching `sleep` at all (inhibits gate idle only, per Architecture).
 //!
-//! `appearance` and `wallpaper` are not among the three. The first tells other
-//! toolkits the Midgard mode and accent color, the second runs `swaybg`. Each
+//! `appearance`, `wallpaper` and `niri_files` are not among the three. The first
+//! tells other toolkits the Midgard mode and accent color, the second runs
+//! `swaybg`, and the third writes the niri config files that Midgard owns. Each
 //! has a thread of its own, is handed nothing by the other modules, and may fail
 //! without taking the daemon down.
 
 pub mod appearance;
 pub mod idle;
 pub mod inhibit;
+pub mod niri_files;
 pub mod sleep;
 pub mod wallpaper;
 

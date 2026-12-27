@@ -34,10 +34,27 @@ const HALF_SAVED: Duration = Duration::from_millis(500);
 /// But while saves never pause, only for this long.
 const HALF_SAVED_LIMIT: Duration = Duration::from_secs(3);
 
+/// Who wants to know about the theme, and what of it.
+pub struct Reader<L> {
+    /// Takes what this reader needs out of a theme.
+    pub draw: fn(&Theme) -> L,
+    /// For the warnings: what it means when the files cannot be followed, and
+    /// when the theme cannot be loaded.
+    pub unfollowed: &'static str,
+    pub unloaded: &'static str,
+}
+
+/// The accent color for other toolkits.
+pub const ACCENT: Reader<Rgb> = Reader {
+    draw: accent,
+    unfollowed: "other toolkits keep the current colors until the next login",
+    unloaded: "other toolkits keep the last good one, or get the default",
+};
+
 /// One look at the files.
 #[derive(Debug)]
-struct Look {
-    themed: Themed,
+struct Look<L> {
+    themed: Themed<L>,
     /// `theme.toml` was understood (or there is none), so the mode in `themed`
     /// is the user's, even when the theme itself cannot be loaded.
     mode_known: bool,
@@ -49,7 +66,7 @@ struct Look {
     files: Vec<PathBuf>,
 }
 
-fn look(env: &Env) -> Look {
+fn look<L>(env: &Env, draw: fn(&Theme) -> L) -> Look<L> {
     let (selection, error, again) = read_selection(env);
     let mode_known = error.is_none();
     let catalog = Catalog::discover_in(env);
@@ -62,15 +79,17 @@ fn look(env: &Env) -> Look {
         load_with(&catalog, &selection, &SystemAppearance::default())
     };
     let default = load(Preference::Auto);
+    let error = error.or(default.error.map(|e| e.to_string()));
     Look {
         themed: Themed {
             mode: selection.mode,
             default_mode: default.theme.mode,
-            light_accent: accent(&load(Preference::Fixed(Mode::Light)).theme),
-            dark_accent: accent(&load(Preference::Fixed(Mode::Dark)).theme),
+            light: draw(&load(Preference::Fixed(Mode::Light)).theme),
+            dark: draw(&load(Preference::Fixed(Mode::Dark)).theme),
+            fallback: error.is_some(),
         },
         mode_known,
-        error: error.or(default.error.map(|e| e.to_string())),
+        error,
         again,
         files: files(env, &catalog, &selection.theme),
     }
@@ -150,17 +169,18 @@ fn files(env: &Env, catalog: &Catalog, theme: &str) -> Vec<PathBuf> {
 /// watches are placed gives an event, and one made before is in what is read.
 /// The files to watch depend on what the files say, hence the loop. Also
 /// returns the folders that could not be watched.
-fn arm_and_look(
+fn arm_and_look<L>(
     env: &Env,
+    draw: fn(&Theme) -> L,
     folders: &mut Option<Folders>,
     files: &mut Vec<PathBuf>,
-) -> (Look, Vec<(PathBuf, io::Error)>) {
+) -> (Look<L>, Vec<(PathBuf, io::Error)>) {
     let mut refused = Vec::new();
     loop {
         if let Some(folders) = folders {
             refused = folders.arm(files);
         }
-        let look = look(env);
+        let look = look(env, draw);
         if look.files == *files {
             return (look, refused);
         }
@@ -172,21 +192,24 @@ fn arm_and_look(
 /// when the files cannot be followed (after a warning), or when nobody
 /// listens any more. The first theme is sent in every case.
 ///
-/// A theme that cannot be loaded gives one warning. The colors of the last good
+/// A theme that cannot be loaded gives one warning. The looks of the last good
 /// one then stay in force, as in Midgard's own apps; at the start it is the
 /// fallback that they take too. A new mode in a `theme.toml` that can be read
 /// still takes effect. A folder that cannot be watched gives one warning.
-pub async fn follow(env: Env, out: mpsc::Sender<Event>) {
-    if let Err(error) = try_follow(env, &out).await {
-        warn!(
-            %error,
-            "vordr: cannot follow the theme files — other toolkits keep the current colors \
-             until the next login"
-        );
+pub async fn follow<L>(env: Env, reader: Reader<L>, out: mpsc::Sender<Event<L>>)
+where
+    L: Clone + PartialEq + Send + 'static,
+{
+    if let Err(error) = try_follow(env, &reader, &out).await {
+        warn!(%error, "vordr: cannot follow the theme files — {}", reader.unfollowed);
     }
 }
 
-async fn try_follow(env: Env, out: &mpsc::Sender<Event>) -> io::Result<()> {
+async fn try_follow<L>(env: Env, reader: &Reader<L>, out: &mpsc::Sender<Event<L>>) -> io::Result<()>
+where
+    L: Clone + PartialEq + Send + 'static,
+{
+    let draw = reader.draw;
     let (mut inotify, mut folders, mut broken) = match Inotify::init() {
         Ok(inotify) => {
             let folders = Folders::new(&inotify);
@@ -198,7 +221,7 @@ async fn try_follow(env: Env, out: &mpsc::Sender<Event>) -> io::Result<()> {
         Err(e) => (None, None, Some(e)),
     };
     let mut files = Vec::new();
-    let mut sent: Option<Themed> = None;
+    let mut sent: Option<Themed<L>> = None;
     let mut last_error: Option<String> = None;
     let mut doubt: Option<Instant> = None;
     // Each one is named once, though the watches are placed again and again.
@@ -210,7 +233,7 @@ async fn try_follow(env: Env, out: &mpsc::Sender<Event>) -> io::Result<()> {
         let refused;
         let env = env.clone();
         ((look, refused), folders, files) = tokio::task::spawn_blocking(move || {
-            let armed = arm_and_look(&env, &mut folders, &mut files);
+            let armed = arm_and_look(&env, draw, &mut folders, &mut files);
             (armed, folders, files)
         })
         .await
@@ -238,13 +261,9 @@ async fn try_follow(env: Env, out: &mpsc::Sender<Event>) -> io::Result<()> {
         if let Some(error) = &look.error
             && last_error.as_ref() != Some(error)
         {
-            warn!(
-                %error,
-                "vordr: the Midgard theme cannot be loaded — other toolkits keep the last \
-                 good one, or get the default"
-            );
+            warn!(%error, "vordr: the Midgard theme cannot be loaded — {}", reader.unloaded);
         }
-        let next = match sent {
+        let next = match &sent {
             // The colors stay; the mode is the user's if it could be read.
             Some(good) if look.error.is_some() => Themed {
                 mode: if look.mode_known {
@@ -252,13 +271,13 @@ async fn try_follow(env: Env, out: &mpsc::Sender<Event>) -> io::Result<()> {
                 } else {
                     good.mode
                 },
-                ..good
+                ..good.clone()
             },
             _ => look.themed,
         };
         last_error = look.error;
-        if sent != Some(next) {
-            sent = Some(next);
+        if sent.as_ref() != Some(&next) {
+            sent = Some(next.clone());
             if out.send(Event::Theme(next)).await.is_err() {
                 return Ok(());
             }
@@ -365,6 +384,14 @@ mod tests {
 
     const TERRACOTTA: &str = "@terracotta";
 
+    fn look(env: &Env) -> Look<Rgb> {
+        super::look(env, ACCENT.draw)
+    }
+
+    async fn follow(env: Env, out: mpsc::Sender<Event>) {
+        super::follow(env, ACCENT, out).await;
+    }
+
     #[test]
     fn no_file_gives_the_default_theme_in_auto() {
         let home = Home::new("theme-none");
@@ -373,9 +400,9 @@ mod tests {
         assert_eq!(look.error, None);
         assert_eq!(look.again, None);
         let index = |mode| accent(&Theme::index(mode));
-        assert_eq!(look.themed.light_accent, index(Mode::Light));
-        assert_eq!(look.themed.dark_accent, index(Mode::Dark));
-        assert_ne!(look.themed.light_accent, look.themed.dark_accent);
+        assert_eq!(look.themed.light, index(Mode::Light));
+        assert_eq!(look.themed.dark, index(Mode::Dark));
+        assert_ne!(look.themed.light, look.themed.dark);
     }
 
     #[test]
@@ -390,8 +417,8 @@ mod tests {
             .find(|l| l.starts_with(&TERRACOTTA[1..]))
             .unwrap();
         let hex = line.split('"').nth(1).unwrap();
-        assert_eq!(classic.themed.dark_accent, rgb(hex));
-        assert_eq!(classic.themed.light_accent, rgb(hex));
+        assert_eq!(classic.themed.dark, rgb(hex));
+        assert_eq!(classic.themed.light, rgb(hex));
     }
 
     #[test]
@@ -400,7 +427,7 @@ mod tests {
         home.write("theme.toml", "theme = \"gone\"\nmode = \"dark\"\n");
         let look = look(&home.env());
         assert_eq!(look.themed.mode, Preference::Fixed(Mode::Dark));
-        assert_eq!(look.themed.dark_accent, accent(&Theme::index(Mode::Dark)));
+        assert_eq!(look.themed.dark, accent(&Theme::index(Mode::Dark)));
         assert!(look.error.unwrap().contains("gone"));
     }
 
@@ -474,7 +501,7 @@ mod tests {
                 break themed;
             }
         };
-        assert_eq!(classic.dark_accent, accent(&Theme::classic(Mode::Dark)));
+        assert_eq!(classic.dark, accent(&Theme::classic(Mode::Dark)));
 
         // A broken file changes nothing. The next good one does.
         home.write("theme.toml", "mode = \"blue\"\n");

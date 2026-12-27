@@ -50,6 +50,7 @@ src/
     ├── sleep.rs              # Stage 4 — logind: inhibitor, PrepareForSleep, Lock signal
     ├── idle.rs               # Stage 5 — ext-idle-notify-v1 policy engine
     ├── inhibit.rs            # Stage 6 — org.freedesktop.ScreenSaver shim
+    ├── niri_files.rs         # writes the two niri include files that Midgard owns
     └── wallpaper.rs          # runs swaybg for the shared [wallpaper] table
 ```
 
@@ -68,9 +69,9 @@ only job is reassembling the shared state):
    actions. Inhibits gate **idle only, never the before-sleep lock** — a lid close
    mid-movie must still lock.
 
-`appearance.rs` and `wallpaper.rs` are not a fourth and fifth concern. They are
+`appearance.rs`, `wallpaper.rs` and `niri_files.rs` are not further concerns. They are
 conveniences that must never stop, delay or crash the three above. Each has a thread and
-runtime of its own, shares nothing with the three or with the other, and may end without
+runtime of its own, shares no state with the three or with the others, and may end without
 ending the daemon.
 
 - `appearance.rs` serves the Midgard mode and accent color to other toolkits. With
@@ -78,6 +79,14 @@ ending the daemon.
   same portal, so its own answer would come back as the system's.
 - `wallpaper.rs` runs `swaybg`. The thread that starts a `swaybg` must live as long as
   the module, because the kernel stops the `swaybg` when that thread ends.
+- `niri_files.rs` writes `midgard-outputs.kdl` and `midgard.kdl` into the user's niri
+  folder, and no other file there except a backup of a file that Midgard did not write.
+  Text from `config.toml` must go through `quote` in `niri_files/render.rs`: unescaped, it
+  could add a key binding that runs a program. Nothing is put in place that
+  `niri validate` has not accepted. **Every run and test of the daemon needs a scratch
+  `HOME`, `XDG_CONFIG_HOME` and `MIDGARD_CONFIG_DIR`, and no inherited `NIRI_CONFIG`**, or it
+  writes to the real niri config. It uses the theme follower and the mode rule in
+  `appearance/`, with file watches and a bus connection of its own.
 
 ### Failure severity order (binding — the rule everything else in this file serves)
 
@@ -136,10 +145,10 @@ panics inside a `tokio::spawn` without taking the process down, or a Wayland
 connection that goes quietly dead without the daemon noticing, is worse than a crash:
 it *looks* running. The death of a task of any of the three concerns (`sleep`, `idle`,
 `inhibit`) should kill the process, not strand a half-alive daemon limping along missing
-one of them. `appearance` and `wallpaper` are the opposite case: their threads may end,
-and the daemon goes on, because colors and a wallpaper are no reason to leave the session
-unguarded even for a restart. The no-panic rule covers their code all the same. Keep
-Cargo's default `panic = "unwind"`: with `"abort"`, a panic in either would end the daemon.
+one of them. `appearance`, `wallpaper` and `niri_files` are the opposite case: their threads
+may end, and the daemon goes on, because colors, a wallpaper and niri settings are no reason
+to leave the session unguarded even for a restart. The no-panic rule covers their code all the same. Keep
+Cargo's default `panic = "unwind"`: with `"abort"`, a panic in one of them would end the daemon.
 
 ## The sudo rule (binding)
 

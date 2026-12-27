@@ -21,21 +21,34 @@ pub enum Setting {
     AccentColor(Rgb),
 }
 
-/// The part of the user's theme that other toolkits can follow.
+/// The user's mode, and what one reader needs of the theme in each mode: the
+/// accent color for other toolkits, or a text for `modules/niri_files`.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Themed {
+pub struct Themed<L = Rgb> {
     pub mode: Preference<Mode>,
     /// The mode for `auto` when the system has no preference.
     pub default_mode: Mode,
-    pub light_accent: Rgb,
-    pub dark_accent: Rgb,
+    pub light: L,
+    pub dark: L,
+    /// The user's theme could not be loaded, now or before, so `light` and
+    /// `dark` are those of the default theme.
+    pub fallback: bool,
 }
 
-impl Themed {
-    fn accent(&self, mode: Mode) -> Rgb {
+impl<L> Themed<L> {
+    /// The one rule for which mode is in force. `system` is what the system
+    /// prefers, if that is known.
+    pub fn mode_in_force(&self, system: Option<Mode>) -> Mode {
+        match self.mode {
+            Preference::Fixed(mode) => mode,
+            Preference::Auto => system.unwrap_or(self.default_mode),
+        }
+    }
+
+    pub fn look(&self, mode: Mode) -> &L {
         match mode {
-            Mode::Light => self.light_accent,
-            Mode::Dark => self.dark_accent,
+            Mode::Light => &self.light,
+            Mode::Dark => &self.dark,
         }
     }
 }
@@ -100,7 +113,7 @@ impl Policy {
                 let scheme = scheme_of(mode);
                 self.served = Served {
                     color_scheme: Some(scheme),
-                    accent: Some(themed.accent(mode)),
+                    accent: Some(*themed.look(mode)),
                 };
                 let mut signals = Vec::new();
                 if before.color_scheme != Some(scheme) {
@@ -213,8 +226,7 @@ impl Policy {
     /// With `auto`: take the accent of the mode that Midgard apps are in.
     fn follow_system(&mut self) -> Option<Setting> {
         let themed = self.themed?;
-        let mode = self.system.unwrap_or(themed.default_mode);
-        self.served.accent = Some(themed.accent(mode));
+        self.served.accent = Some(*themed.look(themed.mode_in_force(self.system)));
         self.new_accent()
     }
 
@@ -235,7 +247,7 @@ fn scheme_of(mode: Mode) -> u32 {
 }
 
 /// Unknown values count as no preference, as the portal's documentation says.
-fn mode_of(scheme: u32) -> Option<Mode> {
+pub fn mode_of(scheme: u32) -> Option<Mode> {
     match scheme {
         1 => Some(Mode::Dark),
         2 => Some(Mode::Light),
@@ -257,8 +269,9 @@ mod tests {
         Themed {
             mode,
             default_mode: Mode::Light,
-            light_accent: LIGHT,
-            dark_accent: DARK,
+            light: LIGHT,
+            dark: DARK,
+            fallback: false,
         }
     }
 
@@ -349,7 +362,7 @@ mod tests {
         let mut policy = Policy::default();
         policy.theme(fixed(Mode::Dark));
         let step = policy.theme(Themed {
-            dark_accent: [0.1, 0.2, 0.3],
+            dark: [0.1, 0.2, 0.3],
             ..fixed(Mode::Dark)
         });
         assert_eq!(step.signals, [Setting::AccentColor([0.1, 0.2, 0.3])]);
@@ -361,7 +374,7 @@ mod tests {
         policy.theme(auto());
         policy.system(PREFER_DARK);
         let step = policy.theme(Themed {
-            dark_accent: [0.1, 0.2, 0.3],
+            dark: [0.1, 0.2, 0.3],
             ..auto()
         });
         assert_eq!(
