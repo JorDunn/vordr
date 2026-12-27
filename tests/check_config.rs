@@ -7,7 +7,7 @@
 //! gets its own environment, so nothing here can read the user's real files.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 /// A folder of its own for one test, removed when the test ends.
 struct Scratch(PathBuf);
@@ -30,9 +30,17 @@ impl Scratch {
 
     /// Runs `--check-config` with `HOME` and the system folder inside the
     /// scratch folder, plus `extra` variables. Returns everything it printed,
-    /// warnings and settings together: which of the two output streams a
-    /// warning goes to is the logger's business, not these tests'.
+    /// warnings and settings together, for the tests that do not care which of
+    /// the two output streams a line is on.
     fn check_config(&self, extra: &[(&str, &Path)]) -> String {
+        let output = self.run(extra);
+        [output.stdout, output.stderr]
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .concat()
+    }
+
+    /// The same run, with the two output streams kept apart.
+    fn run(&self, extra: &[(&str, &Path)]) -> Output {
         let output = Command::new(env!("CARGO_BIN_EXE_vordr"))
             .arg("--check-config")
             .env_clear()
@@ -43,9 +51,7 @@ impl Scratch {
             .output()
             .expect("the built binary starts");
         assert!(output.status.success(), "{output:?}");
-        [output.stdout, output.stderr]
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-            .concat()
+        output
     }
 }
 
@@ -161,4 +167,34 @@ fn an_old_file_beside_a_session_table_is_not_mentioned() {
 
     assert_full_table(&output);
     assert_warnings(&output, 0);
+}
+
+#[test]
+fn a_bad_setting_gives_a_warning_with_the_full_path_of_the_file() {
+    let scratch = Scratch::new("bad-value");
+    let file = scratch.write(
+        ".config/midgard/config.toml",
+        "[session]\nlocker = 7\nlock-before-sleep = 7\n[session.idle]\nlock-after-secs = 0\n",
+    );
+
+    let output = scratch.check_config(&[]);
+
+    assert_warnings(&output, 3);
+    let named = format!("{}: [session", file.display());
+    assert_eq!(output.matches(&named).count(), 3, "{output}");
+}
+
+#[test]
+fn warnings_go_to_standard_error_and_only_the_settings_to_standard_output() {
+    let scratch = Scratch::new("streams");
+    scratch.write(".config/midgard/config.toml", "[session]\nlocker = 7\n");
+
+    let output = scratch.run(&[]);
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stdout.starts_with("SessionConfig {"), "{stdout}");
+    assert!(!stdout.contains("WARN"), "{stdout}");
+    assert!(stderr.contains("WARN"), "{stderr}");
+    assert!(!stderr.contains("SessionConfig"), "{stderr}");
 }
