@@ -1,5 +1,6 @@
 //! The desktop wallpaper: runs `swaybg` for the `[wallpaper]` table of the
-//! shared `config.toml`, and follows changes to that table.
+//! shared `config.toml`, and follows changes to that table
+//! (`wallpaper_settings.rs`).
 //!
 //! # Kept apart from locking (binding)
 //!
@@ -13,7 +14,8 @@
 //!   the daemon down". A thread that ends, or panics, ends alone: the user has
 //!   no wallpaper and is still protected. A panic gives one warning
 //!   ([`contain`], which also says what that needs).
-//! - It gets nothing from the other modules and gives them nothing.
+//! - It gets the settings from `wallpaper_settings.rs`, which
+//!   `login_wallpaper.rs` listens to as well, and nothing else from other modules.
 //!
 //! # How `swaybg` ends when the daemon does (teaching note)
 //!
@@ -21,7 +23,7 @@
 //! lock screen. It means that systemd leaves `swaybg` alone too, and the next
 //! daemon would start a second one. No code of ours can clean up after a
 //! `SIGKILL`, so the kernel does it: each `swaybg` asks for a `SIGTERM` when its
-//! parent dies (`PR_SET_PDEATHSIG`, in [`Swaybg::start`]). That works the same
+//! parent dies (`PR_SET_PDEATHSIG`, in [`end_with_this_thread`]). That works the same
 //! with and without systemd, and for a normal stop as well, which is why this
 //! module needs no shutdown signal.
 //!
@@ -41,20 +43,21 @@
 
 use std::fs::File;
 use std::io;
-use std::os::unix::process::CommandExt;
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::task::Poll;
 use std::time::Duration;
 
-use midgard_config::{Config, ConfigError, Event, Wallpaper, Watcher};
+use midgard_config::Wallpaper;
 use tokio::process::{Child, Command};
 use tokio::sync::watch;
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
-/// The shared table in `config.toml`.
-const TABLE: &str = "wallpaper";
+use super::child::end_with_this_thread;
+use super::read::Read;
+use super::wallpaper_settings::Settings;
 
 /// How long the old `swaybg` stays under a new one. It costs only memory, so it
 /// is much longer than an image normally takes: an 8K PNG took 3 seconds.
@@ -73,21 +76,21 @@ const STABLE: Duration = Duration::from_secs(60);
 
 /// Starts the module on its own thread. Never fails: without the thread there
 /// is a warning and no wallpaper.
-pub fn start() {
+pub fn start(settings: Settings) {
     // The handle is dropped: nothing waits for this thread, and it ends with
     // the program.
     let started = std::thread::Builder::new()
         .name("wallpaper".into())
         .spawn(|| {
-            contain(|| {
+            contain(AssertUnwindSafe(move || {
                 let runtime = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build();
                 match runtime {
-                    Ok(runtime) => runtime.block_on(run(&Config::new())),
+                    Ok(runtime) => runtime.block_on(show(settings.subscribe(), Swaybg)),
                     Err(error) => warn!(%error, "vordr: no wallpaper: could not start its runtime"),
                 }
-            });
+            }));
         });
     if let Err(error) = started {
         warn!(%error, "vordr: no wallpaper: could not start its thread");
@@ -108,52 +111,15 @@ fn contain(work: impl FnOnce() + std::panic::UnwindSafe) {
     }
 }
 
-/// Reads the table, then follows it and shows what it says.
-async fn run(config: &Config) {
-    let loaded = config.load::<Wallpaper>(TABLE);
-    match &loaded.error {
-        None => {}
-        // The file as a whole cannot be read. The session settings come from
-        // the same file, and `config.rs` has already given the warning.
-        Some(ConfigError::Syntax { .. } | ConfigError::Read { .. }) => {
-            info!("vordr: no wallpaper until config.toml can be read");
-        }
-        Some(error) => warn!("{error} — no wallpaper until this is corrected"),
-    }
-    // A `watch` channel holds the settings now in force. Whatever else needs
-    // to act on this table can `subscribe()` to it.
-    let settings = watch::Sender::new(loaded.settings.clone());
-    let watcher = config.watch(TABLE, &loaded);
-    // Teaching note: `join!` runs both on this one thread, which matters for
-    // `swaybg` (module doc comment). When following ends, showing goes on.
-    tokio::join!(
-        follow(watcher, &settings),
-        show(settings.subscribe(), Swaybg)
-    );
-}
-
-/// Passes each change of the table on to `settings`. A mistake in the file
-/// gives a warning and changes nothing.
-async fn follow(mut watcher: Watcher<Wallpaper>, settings: &watch::Sender<Wallpaper>) {
-    while let Some(event) = watcher.next().await {
-        match event {
-            Event::Changed(new) => {
-                settings.send_replace(new);
-            }
-            Event::Error(error) => warn!("{error} — the wallpaper stays as it is"),
-            // The enum may get more variants; none of them can matter yet.
-            _ => {}
-        }
-    }
-    debug!("vordr: changes to the wallpaper setting are no longer followed");
-}
-
 /// Shows the image in `wanted` until the sender is gone.
-async fn show<L: Launcher>(mut wanted: watch::Receiver<Wallpaper>, launcher: L) {
+async fn show<L: Launcher>(mut wanted: watch::Receiver<Read<Wallpaper>>, launcher: L) {
     let mut painter = Painter::new(launcher);
     loop {
         // A copy, so that the channel is not locked while we work.
-        let path = wanted.borrow_and_update().path.clone();
+        let path = match &*wanted.borrow_and_update() {
+            Read::Good(settings) => settings.path.clone(),
+            Read::Unread => None,
+        };
         painter.want(path).await;
         // Look after what is running until the settings change.
         loop {
@@ -362,22 +328,7 @@ impl Launcher for Swaybg {
         // Its messages go to the journal with ours, as the locker's do.
         command.stdin(Stdio::null());
 
-        let daemon = rustix::process::getpid();
-        let end_with_daemon = move || {
-            rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::TERM))?;
-            // The daemon may have died before that call, and then no signal
-            // will come.
-            if rustix::process::getppid() != Some(daemon) {
-                return Err(io::Error::from(rustix::io::Errno::SRCH));
-            }
-            Ok(())
-        };
-        // SAFETY: the closure runs in the new process, between `fork` and
-        // `exec`. Other threads of the daemon do not exist there, so a lock one
-        // of them held stays locked for ever. The closure must therefore not
-        // allocate or lock. It makes two plain system calls, and both error
-        // values hold only a number.
-        unsafe { command.pre_exec(end_with_daemon) };
+        end_with_this_thread(&mut command);
 
         // `kill_on_drop` covers a panic in this module.
         Command::from(command)
@@ -476,14 +427,21 @@ mod tests {
 
     /// `show`, running against the fake while a test changes the settings.
     struct Rig {
-        settings: watch::Sender<Wallpaper>,
+        settings: watch::Sender<Read<Wallpaper>>,
         fake: Fake,
     }
 
     impl Rig {
         async fn set(&self, path: Option<&str>) {
-            self.settings
-                .send_modify(|settings| settings.path = path.map(PathBuf::from));
+            self.edit(|settings| settings.path = path.map(PathBuf::from))
+                .await;
+        }
+
+        async fn edit(&self, change: impl FnOnce(&mut Wallpaper)) {
+            self.settings.send_modify(|settings| match settings {
+                Read::Good(settings) => change(settings),
+                Read::Unread => panic!("the tests start with good settings"),
+            });
             settle().await;
         }
 
@@ -522,7 +480,7 @@ mod tests {
         let mut settings = Wallpaper::default();
         settings.path = path.map(PathBuf::from);
         let rig = Rig {
-            settings: watch::Sender::new(settings),
+            settings: watch::Sender::new(Read::Good(settings)),
             fake: Fake::default(),
         };
         let script = async {
@@ -586,9 +544,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn another_setting_in_the_table_does_not_restart_it() {
         play(Some("/a"), async |rig| {
-            rig.settings
-                .send_modify(|settings| settings.use_on_login_screen = true);
-            settle().await;
+            rig.edit(|settings| settings.use_on_login_screen = true)
+                .await;
             assert_eq!(rig.starts(), 1);
         })
         .await;

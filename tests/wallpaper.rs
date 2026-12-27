@@ -55,6 +55,7 @@ impl Daemon {
             .env("XDG_CONFIG_DIRS", folder.join("etc"))
             .env("DBUS_SYSTEM_BUS_ADDRESS", &nowhere)
             .env("DBUS_SESSION_BUS_ADDRESS", &nowhere)
+            .env("VORDR_LOGIN_WALLPAPERS_DIR", folder.join("shared"))
             .env("SWAYBG_LOG", folder.join("swaybg.log"))
             .stdin(Stdio::null())
             .stdout(log.try_clone().expect("a second handle"))

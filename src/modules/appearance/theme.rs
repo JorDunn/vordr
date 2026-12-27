@@ -5,7 +5,7 @@
 //! answers to the portal, which run on the same thread as [`follow`].
 
 use std::collections::HashSet;
-use std::io::{self, ErrorKind};
+use std::io;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -20,7 +20,7 @@ use tokio::sync::mpsc;
 use tracing::warn;
 
 use super::Event;
-use super::folders::Folders;
+use super::folders::{Folders, concerned, drain};
 use super::policy::{Rgb, Themed};
 
 /// One save causes several file events. Those that arrive this soon after the
@@ -292,37 +292,6 @@ where
         while !concerned(inotify, folders).await? {}
         tokio::time::sleep(DEBOUNCE).await;
         drain(inotify.get_mut())?;
-    }
-}
-
-/// Room for many events: one is 16 bytes and a file name.
-const BUFFER: usize = 4096;
-
-/// Wait for events, and say whether any was about the files.
-async fn concerned(inotify: &mut AsyncFd<Inotify>, folders: &Folders) -> io::Result<bool> {
-    let mut buffer = [0; BUFFER];
-    let mut ready = inotify.readable_mut().await?;
-    let read = ready.try_io(|fd| {
-        let mut events = fd.get_mut().read_events(&mut buffer)?;
-        Ok(events.any(|event| folders.concerns(&event)))
-    });
-    match read {
-        Ok(Err(e)) if e.kind() == ErrorKind::Interrupted => Ok(false),
-        Ok(read) => read,
-        Err(_would_block) => Ok(false),
-    }
-}
-
-/// Drop the events that are waiting. The read that follows answers them all.
-fn drain(inotify: &mut Inotify) -> io::Result<()> {
-    let mut buffer = [0; BUFFER];
-    loop {
-        match inotify.read_events(&mut buffer) {
-            Ok(_) => {}
-            Err(e) if e.kind() == ErrorKind::Interrupted => {}
-            Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(()),
-            Err(e) => return Err(e),
-        }
     }
 }
 

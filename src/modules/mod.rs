@@ -18,18 +18,24 @@
 //! D-Bus name claim, feeding `idle`'s inhibit-active `watch` channel and
 //! never touching `sleep` at all (inhibits gate idle only, per Architecture).
 //!
-//! `appearance`, `wallpaper` and `niri_files` are not among the three. The first
-//! tells other toolkits the Midgard mode and accent color, the second runs
-//! `swaybg`, and the third writes the niri config files that Midgard owns. Each
-//! has a thread of its own, is handed nothing by the other modules, and may fail
-//! without taking the daemon down.
+//! `appearance`, `wallpaper`, `login_wallpaper` and `niri_files` are not among
+//! the three. The first tells other toolkits the Midgard mode and accent color,
+//! the second runs `swaybg`, the third copies an image for the login screen, and
+//! the last writes the niri config files that Midgard owns. Each has a thread of
+//! its own and may fail without taking the daemon down. None is handed anything
+//! by the other modules, except that `wallpaper_settings` follows one table of
+//! settings for both wallpaper modules.
 
 pub mod appearance;
+mod child;
 pub mod idle;
 pub mod inhibit;
+pub mod login_wallpaper;
 pub mod niri_files;
+mod read;
 pub mod sleep;
 pub mod wallpaper;
+pub mod wallpaper_settings;
 
 /// What this thread logs, for the tests of warnings.
 #[cfg(test)]

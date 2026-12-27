@@ -20,10 +20,12 @@ one state machine. `vordr` is also installed under the alias
    shim exists for any other compositor and as defense in depth.
 
 Beside these, it tells apps of other toolkits the Midgard mode and accent
-color, it can show the desktop wallpaper, and it writes the niri settings that you
-make in Midgard: see
+color, it can show the desktop wallpaper and copy it for the login screen, and it
+writes the niri settings that you make in Midgard: see
 [Light, dark and accent color](#light-dark-and-accent-color-in-other-apps),
-[Wallpaper](#wallpaper) and [niri settings](#niri-settings). Those parts run on
+[Wallpaper](#wallpaper),
+[Wallpaper on the login screen](#wallpaper-on-the-login-screen) and
+[niri settings](#niri-settings). Those parts run on
 their own, and a problem in them never affects the three above.
 
 This daemon has no UI and draws nothing — see
@@ -436,6 +438,52 @@ before. The daemon never stops a `swaybg` that it did not start.
   waits in between.
 - A problem with the wallpaper never affects idle, sleep or locking.
 
+## Wallpaper on the login screen
+
+The login screen cannot read your home folder. If you ask for it, the daemon puts
+a copy of an image where the login screen can read it. This is off by default.
+
+> **The copy leaves your home folder.** Anyone who can see the login screen can
+> see the image, without a password. On the disk, only you, the login screen
+> (the group `greeter`) and root can read the copy.
+
+```toml
+# ~/.config/midgard/config.toml
+[wallpaper]
+path = "~/Pictures/beach.jpg"
+use_on_login_screen = true # share the desktop image, or:
+# login_screen_path = "~/Pictures/forest.jpg" # share this one instead
+```
+
+`login_screen_path` needs no switch: naming an image there is enough to share it.
+
+**To stop sharing**, remove `login_screen_path` and set `use_on_login_screen` to
+`false` or remove it. The daemon then deletes the copy at once. If it cannot, the
+journal gets a warning, and it tries again at the next change of the table and at
+the next start. The daemon must run for this. Without it, delete the file
+yourself: `rm /var/lib/midgard-wallpapers/$(id -u)/wallpaper`.
+
+- It needs a [Modgud](https://github.com/JorDunn/modgud) version with login
+  wallpapers. That creates your folder in `/var/lib/midgard-wallpapers` when you
+  log in. Without the folder the journal gets one warning. After you install
+  Modgud, log out and in again.
+- The image can be a JPEG, PNG or WebP. The copy is a new JPEG with at most 3840
+  pixels on each side, already turned the right way up. Location, camera data and
+  everything else beside the picture stay behind.
+- A new image, or new content in the same file, updates the copy within a few
+  seconds. The login screen shows it the next time it starts or you select your
+  name.
+- If the image is missing or cannot be read, the journal gets one warning. An
+  older copy of the same file stays. A copy of any other image is deleted.
+- While `config.toml` has a mistake, the copy stays as it is.
+- The image is read in a separate process with at most 768 MiB of memory and 60
+  seconds of processor time. That is enough for a photo of 48 megapixels. An image that needs more
+  gives one warning.
+- The daemon notes which image it copied in
+  `~/.local/state/midgard/vordr/login-wallpaper`, so that it does not copy the
+  same image at each start.
+- A problem with the copy never affects idle, sleep or locking.
+
 ## niri settings
 
 The settings app saves your keyboard, touchpad, mouse, monitor, layout and key
@@ -661,6 +709,9 @@ failure audit), and the unit file's own comments name which one. In brief:
   daemon (for any of the reasons above) would also kill a lock screen it had
   just spawned, leaving niri's own no-password fallback surface up with no
   way in short of a VT switch.
+- `OOMPolicy=continue` — by default systemd stops the whole unit when the
+  kernel kills any process in it for lack of memory. A program that decodes a
+  wallpaper must not take the sleep inhibitor with it.
 - `After=graphical-session.target niri.service` / `PartOf=graphical-session.target`
   — ordered against what actually provides the Wayland socket, and torn
   down along with the graphical session rather than outliving it.

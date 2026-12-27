@@ -49,7 +49,7 @@ use zbus::zvariant::{OwnedValue, Value};
 use crate::modules::sleep::BoxFuture;
 use policy::{Heard, Policy, Served, Setting};
 
-mod folders;
+pub(super) mod folders;
 pub(super) mod policy;
 pub(super) mod theme;
 

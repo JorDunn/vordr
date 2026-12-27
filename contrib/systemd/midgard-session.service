@@ -79,6 +79,12 @@ RestartSec=2s
 # main process; a lock screen this daemon spawned survives its parent
 # being restarted.
 KillMode=process
+# The daemon also starts programs that decode images: `swaybg`, and its own
+# short-lived one for the login wallpaper (src/modules/login_wallpaper/). By
+# default systemd stops the whole unit when the kernel kills any process in it
+# because the machine is out of memory. Losing a picture must not cost the sleep
+# inhibitor. If the kernel kills the daemon itself, Restart= still applies.
+OOMPolicy=continue
 
 [Install]
 WantedBy=graphical-session.target

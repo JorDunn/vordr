@@ -50,8 +50,10 @@ src/
     ├── sleep.rs              # Stage 4 — logind: inhibitor, PrepareForSleep, Lock signal
     ├── idle.rs               # Stage 5 — ext-idle-notify-v1 policy engine
     ├── inhibit.rs            # Stage 6 — org.freedesktop.ScreenSaver shim
+    ├── login_wallpaper.rs    # copies an image for the login screen
     ├── niri_files.rs         # writes the two niri include files that Midgard owns
-    └── wallpaper.rs          # runs swaybg for the shared [wallpaper] table
+    ├── wallpaper.rs          # runs swaybg for the shared [wallpaper] table
+    └── wallpaper_settings.rs # follows that table for the two wallpaper modules
 ```
 
 One daemon, one binary, unifying three concerns that share one state machine — the
@@ -69,16 +71,27 @@ only job is reassembling the shared state):
    actions. Inhibits gate **idle only, never the before-sleep lock** — a lid close
    mid-movie must still lock.
 
-`appearance.rs`, `wallpaper.rs` and `niri_files.rs` are not further concerns. They are
-conveniences that must never stop, delay or crash the three above. Each has a thread and
-runtime of its own, shares no state with the three or with the others, and may end without
-ending the daemon.
+`appearance.rs`, `wallpaper.rs`, `login_wallpaper.rs` and `niri_files.rs` are not further
+concerns. They are conveniences that must never stop, delay or crash the three above. Each
+has a thread and runtime of its own, shares no state with the three or with the others, and
+may end without ending the daemon. The one thing shared is the channel with the `[wallpaper]`
+settings: `wallpaper_settings.rs` fills it on a thread of its own, so neither wallpaper module
+needs the other.
 
 - `appearance.rs` serves the Midgard mode and accent color to other toolkits. With
   `mode = "auto"` it must never serve a color scheme: Midgard reads that value from the
   same portal, so its own answer would come back as the system's.
 - `wallpaper.rs` runs `swaybg`. The thread that starts a `swaybg` must live as long as
   the module, because the kernel stops the `swaybg` when that thread ends.
+- `login_wallpaper.rs` copies the image that `Wallpaper::login_screen_image` names to
+  `/var/lib/midgard-wallpapers/<uid>/wallpaper`, under the contract "Login wallpapers" in
+  `docs/ARCHITECTURE.md` of JorDunn/modgud. **An image is never decoded in the daemon's own
+  process**: a failed allocation aborts, and `catch_unwind` does not help. The daemon starts
+  itself with `--convert-login-wallpaper`, and that process sets hard limits on its memory,
+  time and output before it reads a byte (`login_wallpaper/convert.rs`). After an update of
+  `image` or a decoder, measure the memory again. **Every run and test of the daemon needs a
+  scratch folder in `VORDR_LOGIN_WALLPAPERS_DIR`**, or it writes to and deletes from the real
+  one, and no inherited `MIDGARD_STATE_DIR` or `XDG_STATE_HOME`.
 - `niri_files.rs` writes `midgard-outputs.kdl` and `midgard.kdl` into the user's niri
   folder, and no other file there except a backup of a file that Midgard did not write.
   Text from `config.toml` must go through `quote` in `niri_files/render.rs`: unescaped, it
@@ -145,9 +158,10 @@ panics inside a `tokio::spawn` without taking the process down, or a Wayland
 connection that goes quietly dead without the daemon noticing, is worse than a crash:
 it *looks* running. The death of a task of any of the three concerns (`sleep`, `idle`,
 `inhibit`) should kill the process, not strand a half-alive daemon limping along missing
-one of them. `appearance`, `wallpaper` and `niri_files` are the opposite case: their threads
-may end, and the daemon goes on, because colors, a wallpaper and niri settings are no reason
-to leave the session unguarded even for a restart. The no-panic rule covers their code all the same. Keep
+one of them. `appearance`, `wallpaper`, `wallpaper_settings`, `login_wallpaper` and
+`niri_files` are the opposite case: their threads may end, and the daemon goes on, because
+colors, a wallpaper and niri settings are no reason to leave the session unguarded even for a
+restart. The no-panic rule covers their code all the same. Keep
 Cargo's default `panic = "unwind"`: with `"abort"`, a panic in one of them would end the daemon.
 
 ## The sudo rule (binding)
