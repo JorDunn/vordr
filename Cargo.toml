@@ -31,6 +31,8 @@ license = "MIT OR Apache-2.0"
 #     and for `niri msg action power-off-monitors`.
 #   - `net`: `AsyncFd`, which waits for inotify events on the theme files. zbus's
 #     own `tokio` feature turns `net` on too, so this adds nothing to the build.
+#   - `io-util`: reads the error output of the process that converts the login
+#     wallpaper, up to a limit.
 tokio = { version = "1", default-features = false, features = [
     "rt-multi-thread",
     "macros",
@@ -39,6 +41,7 @@ tokio = { version = "1", default-features = false, features = [
     "sync",
     "process",
     "net",
+    "io-util",
 ] }
 # D-Bus. Survey (2026-08-02) of the two live options:
 #   - `dbus` (diwic/dbus-rs, dual MIT/Apache-2.0) — bindings to the system

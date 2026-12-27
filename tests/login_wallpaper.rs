@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use image::codecs::jpeg::JpegEncoder;
 use image::{ImageEncoder, ImageFormat, Rgb, RgbImage};
+use rustix::process::{Pid, Signal, kill_process};
 
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -390,8 +391,84 @@ fn a_picture_that_needs_too_much_memory_gives_one_warning() {
     scratch.config("login_screen_path = \"{dir}/huge.png\"");
     scratch.start();
 
-    scratch.assert_one_warning("too large");
+    scratch.assert_one_warning("it is too large, only 768 MiB may be used for it");
     assert_eq!(scratch.names(), [""; 0]);
+}
+
+/// Here the pixels alone would fit, but not with what the decoder needs besides.
+#[test]
+fn a_photo_that_needs_too_much_memory_to_decode_gives_the_same_warning() {
+    let mut scratch = Scratch::new("progressive");
+    let mut bytes = Vec::new();
+    JpegEncoder::new(&mut bytes)
+        .encode_image(&RgbImage::new(64, 64))
+        .expect("a small picture");
+    // The frame header: a progressive JPEG of 12000 x 12000.
+    let at = bytes
+        .windows(2)
+        .position(|marker| marker == [0xFF, 0xC0])
+        .expect("a frame");
+    bytes[at + 1] = 0xC2;
+    bytes[at + 5..at + 7].copy_from_slice(&12_000_u16.to_be_bytes());
+    bytes[at + 7..at + 9].copy_from_slice(&12_000_u16.to_be_bytes());
+    scratch.save("photo.jpg", &bytes);
+    scratch.config("login_screen_path = \"{dir}/photo.jpg\"");
+    scratch.start();
+
+    scratch.assert_one_warning("it is too large, only 768 MiB may be used for it");
+}
+
+/// The process that converts for `daemon`, once it is there.
+fn converter_of(daemon: u32) -> Option<Pid> {
+    let parent = format!("PPid:\t{daemon}\n");
+    std::fs::read_dir("/proc").ok()?.find_map(|entry| {
+        let folder = entry.ok()?.path();
+        let pid = folder.file_name()?.to_str()?.parse().ok()?;
+        let status = std::fs::read_to_string(folder.join("status")).ok()?;
+        let command = std::fs::read(folder.join("cmdline")).ok()?;
+        let flag = b"--convert-login-wallpaper";
+        let ours = status.contains(&parent) && command.windows(flag.len()).any(|part| part == flag);
+        ours.then(|| Pid::from_raw(pid)).flatten()
+    })
+}
+
+#[test]
+fn a_conversion_ends_with_a_daemon_that_is_killed() {
+    let mut scratch = Scratch::new("killed");
+    // Large enough to be caught at work.
+    let mut bytes = Vec::new();
+    RgbImage::from_pixel(6000, 4000, RED)
+        .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
+        .expect("a picture");
+    scratch.save("large.png", &bytes);
+    scratch.config("login_screen_path = \"{dir}/large.png\"");
+    scratch.start();
+    let daemon = scratch.daemon.as_ref().expect("it was started").id();
+    let mut converter = None;
+    wait_until("the conversion", || {
+        converter = converter_of(daemon);
+        converter.is_some()
+    });
+    let converter = converter.expect("it was found");
+    let status = format!("/proc/{}/status", converter.as_raw_nonzero());
+    let status = || std::fs::read_to_string(&status).expect("it is held");
+    // Held, so that it cannot end because its work is done. On a busy machine it
+    // takes a moment before it stops, and until then SIGTERM would come first.
+    kill_process(converter, Signal::STOP).expect("it is at work");
+    wait_until("it to stop", || status().contains("State:\tT"));
+
+    scratch.stop();
+
+    // SIGTERM is signal 15, so bit 14 of the signals that wait for it.
+    let status = status();
+    let waiting = status
+        .lines()
+        .find_map(|line| line.strip_prefix("ShdPnd:"))
+        .and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok())
+        .expect("Linux tells");
+    // Whatever was found, this process must not stay.
+    kill_process(converter, Signal::KILL).ok();
+    assert_eq!(waiting >> 14 & 1, 1, "nothing told it to end: {status}");
 }
 
 #[test]

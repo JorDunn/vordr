@@ -87,9 +87,39 @@ impl Shelf {
         })
     }
 
+    /// Whether `path` leads into the folder, also when there is no such file.
+    pub fn holds(folder: &Path, path: &Path) -> bool {
+        let Ok(folder) = folder.canonicalize() else {
+            return false;
+        };
+        let mut path = path.to_path_buf();
+        // Link by link, because `canonicalize` fails for a link to no file. Linux
+        // itself gives up after 40.
+        for _ in 0..40 {
+            let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+                return false;
+            };
+            let Ok(parent) = parent.canonicalize() else {
+                return false;
+            };
+            if parent.starts_with(&folder) {
+                return true;
+            }
+            match parent.join(name).read_link() {
+                Ok(target) => path = parent.join(target),
+                Err(_) => return false,
+            }
+        }
+        false
+    }
+
     /// Removes the copy, and says whether there was one. No folder is no copy.
+    /// Unfinished files stay: one may be in work, and one that cannot be deleted
+    /// must not keep the copy on show.
     pub fn remove(&self) -> io::Result<bool> {
-        self.sweep()?;
+        if !self.exists().map_err(io::Error::other)? {
+            return Ok(false);
+        }
         let removed = remove(&self.folder.join(NAME))?;
         if removed {
             sync(&self.folder);
@@ -98,19 +128,23 @@ impl Shelf {
     }
 
     /// Deletes what a daemon that was killed had not finished. That is an image
-    /// of the user's too.
-    fn sweep(&self) -> io::Result<()> {
-        let entries = match std::fs::read_dir(&self.folder) {
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-            entries => entries?,
-        };
-        for entry in entries {
+    /// of the user's too. One that cannot be deleted does not protect the others.
+    pub fn sweep(&self) -> io::Result<()> {
+        // Something else in place of the folder holds nothing of ours. Whoever
+        // needs the folder reports that.
+        if !matches!(self.exists(), Ok(true)) {
+            return Ok(());
+        }
+        let mut result = Ok(());
+        for entry in std::fs::read_dir(&self.folder)? {
             let entry = entry?;
-            if entry.file_name().as_bytes().starts_with(PART.as_bytes()) {
-                remove(&entry.path())?;
+            if entry.file_name().as_bytes().starts_with(PART.as_bytes())
+                && let Err(error) = remove(&entry.path())
+            {
+                result = Err(error);
             }
         }
-        Ok(())
+        result
     }
 }
 

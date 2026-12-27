@@ -475,6 +475,12 @@ yourself: `rm /var/lib/midgard-wallpapers/$(id -u)/wallpaper`.
   name.
 - If the image is missing or cannot be read, the journal gets one warning. An
   older copy of the same file stays. A copy of any other image is deleted.
+- After you choose another image, the copy of the old one stays for at most 10
+  seconds. If the new image takes longer, for example because it keeps changing,
+  the journal gets one warning and the login screen shows no image of yours until
+  the new copy is ready.
+- The setting must not name the copy itself, or another file in your folder in
+  `/var/lib/midgard-wallpapers`. That gives one warning and no copy.
 - While `config.toml` has a mistake, the copy stays as it is.
 - The image is read in a separate process with at most 768 MiB of memory and 60
   seconds of processor time. That is enough for a photo of 48 megapixels. An image that needs more
