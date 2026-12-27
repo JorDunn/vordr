@@ -173,6 +173,12 @@ The file takes precedence over niri's own file in
 comes before `/etc/xdg-desktop-portal/`, so its `default=` line wins over an
 administrator's file there.
 
+A `niri-portals.conf` also makes the portal ignore a `portals.conf` in the same
+folder. So the portal does not read `/etc/xdg/xdg-desktop-portal/portals.conf`
+while the package's file is there, and the same holds for a `portals.conf` of
+your own in `~/.config/xdg-desktop-portal/` once you add a `niri-portals.conf`
+beside it. Move the lines that you still want into `niri-portals.conf`.
+
 `xdg-desktop-portal` reads one file from each configuration directory and goes
 through them, highest first, for each request until one names a backend it can
 use. To change the routing for one user, create or edit
@@ -208,7 +214,9 @@ systemctl --user restart xdg-desktop-portal
 ```
 
 The copy does not overwrite an existing file. If you already have one, add the
-lines from `contrib/portal/niri-portals.conf` to it by hand.
+lines from `contrib/portal/niri-portals.conf` to it by hand. If you have a
+`~/.config/xdg-desktop-portal/portals.conf`, the portal no longer reads it after
+this copy.
 
 ## Light, dark and accent color in other apps
 
@@ -244,8 +252,12 @@ If apps do not follow, check these:
   `~/.config/xdg-desktop-portal/niri-portals.conf` is tried first. Add
   `org.freedesktop.impl.portal.Settings=midgard-appearance;gnome;gtk;` there.
 - A theme that cannot be loaded, or a missing portal, gives a warning in
-  `journalctl --user -u midgard-session -p warning`. Apps keep the last good
-  theme, or get the default one.
+  `journalctl --user -u midgard-session -p warning`. Apps keep the colors of the
+  last good theme, or get the default one. A new `mode` in a `theme.toml` that
+  can be read still takes effect.
+- A theme folder that cannot be watched gives a warning too. A change in it is
+  not seen until something else in the theme files changes, or until the next
+  login.
 
 ## Upgrading from saola-session
 
@@ -333,8 +345,8 @@ missing file, an unparseable document, or a single bad knob all fall back to
 idle-lock (which is opt-in and defaults to disabled anyway) but never the
 before-sleep concern, per the severity order above.
 
-One bad value gets a warning that names it, and only that setting falls back
-to its default. A syntax error anywhere in `config.toml`, also in another
+One bad value gets a warning that names the file and the setting, and only that
+setting falls back to its default. A syntax error anywhere in `config.toml`, also in another
 app's table, makes the whole file unreadable: the daemon then warns with the
 file and the line, and uses the defaults for every setting.
 
@@ -370,9 +382,10 @@ vordr --check-config
 
 Loads the `[session]` table through the exact same loader the real daemon uses and
 prints the resolved, effective config — including every per-knob fallback —
-then exits. Any problem in the file (an unparseable document, a bad
+then exits. The settings go to standard output, and warnings and other log lines
+to standard error. Any problem in the file (an unparseable document, a bad
 `locker`, a `lock-after-secs` that isn't a positive whole number of seconds)
-is printed as a warning before the config, so a bad edit shows up as an
+is printed as a warning that names the file, so a bad edit shows up as an
 explicit complaint rather than a silently-defaulted value you have to infer.
 To try a file without touching your own, set `MIDGARD_CONFIG_DIR` to a folder
 that holds a `config.toml`. Set `RUST_LOG=debug` for more
