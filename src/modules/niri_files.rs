@@ -249,15 +249,28 @@ macro_rules! tables {
 }
 tables!(Displays Input Layout KeyBindings);
 
-/// The last error that was in the journal. A mistake in the file as a whole is
-/// reported by all four followers, and needs one warning.
+/// The last error that was in the journal, and the tables that reported it. A
+/// mistake in the file as a whole is reported by all four followers, and needs
+/// one warning.
 #[derive(Default)]
-struct LastError(RefCell<Option<String>>);
+struct LastError(RefCell<(String, Vec<&'static str>)>);
 
 impl LastError {
-    fn is_new(&self, error: &ConfigError) -> bool {
-        let text = Some(error.to_string());
-        self.0.replace(text.clone()) != text
+    /// Whether this needs a warning.
+    ///
+    /// The watcher of a table reports a mistake once and says nothing when it
+    /// is corrected. So the same error from a table that has already reported
+    /// it means that the mistake was corrected and then made again.
+    fn is_new(&self, table: &'static str, error: &ConfigError) -> bool {
+        let text = error.to_string();
+        let mut last = self.0.borrow_mut();
+        let (last_text, tables) = &mut *last;
+        if *last_text == text && !tables.contains(&table) {
+            tables.push(table);
+            return false;
+        }
+        *last = (text, vec![table]);
+        true
     }
 }
 
@@ -275,7 +288,7 @@ async fn follow<T: Table + 'static>(
             // The session settings come from the same file, and `config.rs` has
             // already given the warning.
             ConfigError::Syntax { .. } | ConfigError::Read { .. } => {
-                if last_error.is_new(error) {
+                if last_error.is_new(T::NAME, error) {
                     info!("vordr: the niri files stay as they are until config.toml can be read");
                 }
             }
@@ -300,7 +313,7 @@ async fn follow<T: Table + 'static>(
         match watcher.next().await {
             Some(midgard_config::Event::Changed(settings)) => news = Some(settings),
             Some(midgard_config::Event::Error(error)) => {
-                if last_error.is_new(&error) {
+                if last_error.is_new(T::NAME, &error) {
                     warn!("{error} — the niri files keep the last good settings");
                 }
             }
