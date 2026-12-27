@@ -1,0 +1,6 @@
+#!/bin/sh
+# Stands in for swaybg in tests/wallpaper.rs: notes its pid and arguments in
+# $SWAYBG_LOG, then runs until it is stopped.
+echo "$$ $*" >>"$SWAYBG_LOG"
+PATH=/usr/bin:/bin
+exec sleep 600

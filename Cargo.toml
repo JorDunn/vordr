@@ -80,15 +80,23 @@ wayland-client = "0.31"
 #   - It finds the file, parses it and takes out this app's `[session]` table,
 #     so this crate has no path rules or TOML parser of its own. Alternative:
 #     read the file here with `toml`, which leaves two copies of the rules for
-#     where the file is. Its `watch` and `state` features stay off (settings
-#     are read once, at startup), so no inotify or SQLite is compiled.
+#     where the file is. `watch` follows the `[wallpaper]` table and brings in
+#     inotify; `[session]` is still read once, at startup. `state` stays off,
+#     so no SQLite is compiled.
 #   - It is not on crates.io, hence the git tag. The repository also holds the
 #     design system, but these two crates pull in no iced and no UI.
-midgard-config = { git = "https://github.com/JorDunn/libmidgard", tag = "libmidgard-v2.4.1", version = "2.4.1" }
+midgard-config = { git = "https://github.com/JorDunn/libmidgard", tag = "libmidgard-v2.5.0", version = "2.5.0", features = [
+    "watch",
+] }
 # For `paths::config_dir`, which names the new file in the warning about an old
 # `session.toml`. `midgard-config` depends on it but does not export it. The
 # two tags must move together, so that Cargo builds one copy.
-midgard-theme = { git = "https://github.com/JorDunn/libmidgard", tag = "libmidgard-v2.4.1", version = "2.4.1" }
+midgard-theme = { git = "https://github.com/JorDunn/libmidgard", tag = "libmidgard-v2.5.0", version = "2.5.0" }
+# One system call: tell the kernel to stop our `swaybg` when this daemon dies,
+# however it dies (`modules/wallpaper.rs`). Already in the tree through `zbus`
+# and `wayland-client`. Alternatives: `libc`, where the call itself is `unsafe`
+# too, or the `setpriv` program, which would hide a missing `swaybg`.
+rustix = { version = "1", features = ["process"] }
 # `midgard-config` hands the table to a type that implements
 # `serde::Deserialize`. `config.rs` writes that trait by hand, so no `derive`
 # feature: a derived type fails as a whole on one bad value, which would throw

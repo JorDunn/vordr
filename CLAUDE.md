@@ -48,7 +48,8 @@ src/
     ├── mod.rs
     ├── sleep.rs              # Stage 4 — logind: inhibitor, PrepareForSleep, Lock signal
     ├── idle.rs               # Stage 5 — ext-idle-notify-v1 policy engine
-    └── inhibit.rs            # Stage 6 — org.freedesktop.ScreenSaver shim
+    ├── inhibit.rs            # Stage 6 — org.freedesktop.ScreenSaver shim
+    └── wallpaper.rs          # runs swaybg for the shared [wallpaper] table
 ```
 
 One daemon, one binary, unifying three concerns that share one state machine — the
@@ -65,6 +66,10 @@ only job is reassembling the shared state):
    freedesktop way (Firefox video is the canonical case) actually suppress idle
    actions. Inhibits gate **idle only, never the before-sleep lock** — a lid close
    mid-movie must still lock.
+
+`wallpaper.rs` is not a fourth concern. It is a convenience that must never stop,
+delay or crash the three above: it has its own thread and runtime, shares nothing
+with them, and its end does not end the daemon.
 
 ### Failure severity order (binding — the rule everything else in this file serves)
 
@@ -121,8 +126,11 @@ fire again, and nothing on screen says so. Systemd's `Restart=on-failure` (Stage
 covers a clean process death, but only if the death is prompt and total — a task that
 panics inside a `tokio::spawn` without taking the process down, or a Wayland
 connection that goes quietly dead without the daemon noticing, is worse than a crash:
-it *looks* running. Every module's task death should kill the process, not strand a
-half-alive daemon limping along missing one of its three concerns.
+it *looks* running. The death of any of the three concerns' tasks (`sleep`, `idle`,
+`inhibit`) should kill the process, not strand a half-alive daemon limping along
+missing one of them. `wallpaper` is the opposite case: its thread may end, and the
+daemon must go on, because a missing wallpaper is no reason to leave the session
+unguarded even for a restart. The ban on panics covers it all the same.
 
 ## The sudo rule (binding)
 

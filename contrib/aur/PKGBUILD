@@ -37,7 +37,8 @@ license=('MIT OR Apache-2.0')
 #     portals in the routing file below. The GNOME backend is optional: it is a
 #     lot of software, and only screen sharing needs it.
 depends=('gcc-libs' 'glibc' 'gleipnir' 'niri' 'polkit' 'xdg-desktop-portal-gtk')
-optdepends=('xdg-desktop-portal-gnome: screen sharing')
+optdepends=('swaybg: desktop wallpaper from the shared settings'
+            'xdg-desktop-portal-gnome: screen sharing')
 # An edit to the portal routing survives an upgrade.
 backup=('etc/xdg/xdg-desktop-portal/niri-portals.conf')
 # git: midgard-config is a git dependency (pinned to a release tag in

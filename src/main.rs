@@ -214,6 +214,11 @@ async fn async_main(config: SessionConfig) -> ExitCode {
     ));
     tasks.spawn(modules::inhibit::run(inhibit_tx, shutdown_rx.clone()));
 
+    // Deliberately not in `tasks`: the end of a task in there ends the daemon,
+    // and a wallpaper is no reason to stop guarding the session. It has its own
+    // thread and needs no shutdown signal (see the module's doc comment).
+    modules::wallpaper::start();
+
     // Teaching note (Stage 4): a module task returning *before* shutdown was
     // requested is a fatal condition, not a quiet one. `CLAUDE.md`'s
     // no-panic rule is explicit that a half-alive daemon — one that looks
