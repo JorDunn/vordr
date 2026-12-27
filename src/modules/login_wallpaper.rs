@@ -164,9 +164,10 @@ struct Keeper<C, D> {
     record_file: Option<PathBuf>,
     converter: C,
     disk: Calls<D>,
-    /// Since when the copy has been one of an image that is no longer wanted.
-    /// Another change of the settings does not start this again.
-    old_since: Option<Instant>,
+    /// Which copy is one of an image that is no longer wanted, and since when.
+    /// Another change of the settings does not start this again. It counts for
+    /// that one copy only, so a new copy can never inherit the time of an older.
+    old_since: Option<(Stamp, Instant)>,
     /// The last warning, which is not repeated until something has worked.
     warned: RefCell<Option<String>>,
 }
@@ -236,7 +237,7 @@ impl<C: Converter, D: Disk> Keeper<C, D> {
     /// Makes sure that the copy is one of `image` as it is now, and that
     /// `changes` tells of every later change. An error is a sentence for the user.
     async fn bring(&mut self, image: &Path, changes: &mut Changes) -> Result<(), String> {
-        let old_goes_at = self.old_goes_at(image);
+        let mut old_goes_at = self.old_goes_at(image);
         let made = {
             let mut making = pin!(async {
                 // The watches come first. A change made after that gives an event,
@@ -244,17 +245,13 @@ impl<C: Converter, D: Disk> Keeper<C, D> {
                 changes.arm(&self.disk).await;
                 self.try_bring(image).await
             });
-            let in_time = match old_goes_at {
-                Some(end) => timeout_at(end, &mut making).await.ok(),
-                None => None,
-            };
-            match in_time {
-                Some(made) => made,
-                None => {
-                    if old_goes_at.is_some() {
-                        self.end_old_copy(image);
-                    }
-                    making.await
+            loop {
+                let Some(end) = old_goes_at else {
+                    break making.await;
+                };
+                match timeout_at(end, &mut making).await {
+                    Ok(made) => break made,
+                    Err(_) => old_goes_at = self.end_old_copy(image),
                 }
             }
         };
@@ -283,26 +280,39 @@ impl<C: Converter, D: Disk> Keeper<C, D> {
 
     /// When the copy that is there has to go, if it is one of another image.
     fn old_goes_at(&mut self, image: &Path) -> Option<Instant> {
-        if self.shelf.stamp().is_err() || self.has_copy_of(image) {
-            self.old_since = None;
-            return None;
-        }
-        let since = *self.old_since.get_or_insert_with(Instant::now);
-        Some(since + OLD_COPY_STAYS)
+        self.old_since = match self.shelf.stamp() {
+            Ok(copy) if !self.has_copy_of(image) => match self.old_since {
+                Some((old, since)) if old == copy => Some((old, since)),
+                _ => Some((copy, Instant::now())),
+            },
+            _ => None,
+        };
+        self.old_since.map(|(_, since)| since + OLD_COPY_STAYS)
     }
 
     /// Removes the copy of another image while the one of `image` is being made.
-    fn end_old_copy(&self, image: &Path) {
-        let what = match self.unshelve() {
-            Ok(()) => "the login screen shows no image of yours until it is".to_string(),
-            Err(error) => format!("an older image stays there, removing it failed: {error}"),
+    /// Says when to try again, if that failed.
+    fn end_old_copy(&self, image: &Path) -> Option<Instant> {
+        let seconds = OLD_COPY_STAYS.as_secs();
+        let (what, again) = match self.unshelve() {
+            Ok(()) => (
+                "the login screen shows no image of yours until it is".to_string(),
+                None,
+            ),
+            Err(error) => (
+                format!(
+                    "an older image stays there, removing it failed: {error}; that is tried \
+                     again every {seconds} seconds until the new one is ready"
+                ),
+                Some(Instant::now() + OLD_COPY_STAYS),
+            ),
         };
         self.report(Err(format!(
-            "the wallpaper {} for the login screen is not ready after {} seconds, because it \
-             keeps changing, is slow to convert or its disk does not answer — {what}",
+            "the wallpaper {} for the login screen is not ready after {seconds} seconds, because \
+             it keeps changing, is slow to convert or its disk does not answer — {what}",
             image.display(),
-            OLD_COPY_STAYS.as_secs()
         )));
+        again
     }
 
     /// Makes the copy, and says what it was made from. `None` when the one that is
@@ -409,7 +419,6 @@ impl<C: Converter, D: Disk> Keeper<C, D> {
     fn remove(&mut self) -> io::Result<()> {
         self.unshelve()?;
         self.record = None;
-        self.old_since = None;
         Ok(())
     }
 

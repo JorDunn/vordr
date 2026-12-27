@@ -377,6 +377,89 @@ async fn more_changes_of_the_settings_give_the_old_copy_no_more_time() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn each_copy_gets_its_own_time_when_the_image_changes_twice() {
+    let scratch = Scratch::new("twice");
+    let [a, b, c] = ["a", "b", "c"].map(|name| scratch.image(name, name));
+    let mut keeper = scratch.keeper(&Fake {
+        time: Duration::from_secs(5),
+        ..Fake::default()
+    });
+    keeper.bring_once(&a).await.unwrap();
+    let (log, _guard) = Log::capture();
+
+    let settings = Settings::new(sharing(&b));
+    follow_during(&settings, keeper, async {
+        sleep(OLD_COPY_STAYS * 2).await;
+        assert_eq!(scratch.copy().as_deref(), Some("b"));
+
+        settings.send_replace(sharing(&c));
+        sleep(Duration::from_secs(4)).await;
+        assert_eq!(scratch.copy().as_deref(), Some("b"), "c is not ready yet");
+        sleep(Duration::from_secs(4)).await;
+        assert_eq!(scratch.copy().as_deref(), Some("c"));
+    })
+    .await;
+    assert_eq!(log.warnings(), [""; 0]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_copy_that_was_wanted_again_gets_its_full_time() {
+    let scratch = Scratch::new("back");
+    let [a, b] = ["a", "b"].map(|name| scratch.image(name, name));
+    let mut keeper = scratch.keeper(&Fake {
+        time: Duration::from_secs(5),
+        ..Fake::default()
+    });
+    keeper.bring_once(&a).await.unwrap();
+    let (log, _guard) = Log::capture();
+
+    let settings = Settings::new(sharing(&b));
+    follow_during(&settings, keeper, async {
+        for image in [&a, &b] {
+            sleep(Duration::from_secs(4)).await;
+            settings.send_replace(sharing(image));
+            sleep(OLD_COPY_STAYS).await;
+        }
+        assert_eq!(scratch.copy().as_deref(), Some("b"));
+    })
+    .await;
+    assert_eq!(log.warnings(), [""; 0]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_old_copy_that_could_not_be_deleted_in_time_is_tried_again() {
+    let scratch = Scratch::new("retry");
+    let old = scratch.image("old", "old");
+    let new = scratch.image("new", "new");
+    let mut keeper = scratch.keeper(&Fake {
+        time: Duration::from_secs(100),
+        ..Fake::default()
+    });
+    keeper.bring_once(&old).await.unwrap();
+    let (log, _guard) = Log::capture();
+
+    let settings = Settings::new(sharing(&new));
+    follow_during(&settings, keeper, async {
+        // The new copy has been started by then.
+        sleep(Duration::from_secs(5)).await;
+        scratch.set_mode(0o500);
+        if File::create(scratch.shelf().join("probe")).is_ok() {
+            return; // Root may do everything, so there is nothing to test.
+        }
+        sleep(OLD_COPY_STAYS * 3).await;
+        assert_eq!(scratch.copy().as_deref(), Some("old"));
+        let warnings = log.warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:#?}");
+        assert!(warnings[0].contains("tried again"), "{warnings:#?}");
+
+        scratch.set_mode(0o700);
+        sleep(OLD_COPY_STAYS).await;
+        assert_eq!(scratch.copy(), None);
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_slow_new_image_still_arrives_after_the_old_copy_has_gone() {
     let scratch = Scratch::new("slow");
     let old = scratch.image("old", "old");
@@ -634,7 +717,9 @@ fn a_copy_without_the_group_of_the_folder_is_not_put_in_place() {
             .find(|group| *group != own)
     };
     let Some(other) = other else {
-        eprintln!("not tested: this user is in one group only");
+        // Not `eprintln!`, which the test runner hides when a test passes.
+        let note = "NOT TESTED, this user is in one group only: the group of the copy";
+        writeln!(std::io::stderr(), "{note}").unwrap();
         return;
     };
     std::os::unix::fs::chown(scratch.shelf(), None, Some(other)).unwrap();

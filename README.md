@@ -478,7 +478,8 @@ yourself: `rm /var/lib/midgard-wallpapers/$(id -u)/wallpaper`.
 - After you choose another image, the copy of the old one stays for at most 10
   seconds. If the new image takes longer, for example because it keeps changing,
   the journal gets one warning and the login screen shows no image of yours until
-  the new copy is ready.
+  the new copy is ready. A restart of the daemon starts the 10 seconds again, and
+  while `config.toml` has a mistake, the old copy stays until you correct it.
 - The setting must not name the copy itself, or another file in your folder in
   `/var/lib/midgard-wallpapers`. That gives one warning and no copy.
 - While `config.toml` has a mistake, the copy stays as it is.
