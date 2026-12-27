@@ -49,7 +49,8 @@ src/
     ├── appearance.rs         # mode and accent color for other toolkits (settings portal)
     ├── sleep.rs              # Stage 4 — logind: inhibitor, PrepareForSleep, Lock signal
     ├── idle.rs               # Stage 5 — ext-idle-notify-v1 policy engine
-    └── inhibit.rs            # Stage 6 — org.freedesktop.ScreenSaver shim
+    ├── inhibit.rs            # Stage 6 — org.freedesktop.ScreenSaver shim
+    └── wallpaper.rs          # runs swaybg for the shared [wallpaper] table
 ```
 
 One daemon, one binary, unifying three concerns that share one state machine — the
@@ -67,10 +68,16 @@ only job is reassembling the shared state):
    actions. Inhibits gate **idle only, never the before-sleep lock** — a lid close
    mid-movie must still lock.
 
-`appearance.rs` is not a fourth concern. It serves the Midgard mode and accent color to
-other toolkits, on a thread and runtime of its own, and shares nothing with the three
-above. With `mode = "auto"` it must never serve a color scheme: Midgard reads that value
-from the same portal, so its own answer would come back as the system's.
+`appearance.rs` and `wallpaper.rs` are not a fourth and fifth concern. They are
+conveniences that must never stop, delay or crash the three above. Each has a thread and
+runtime of its own, shares nothing with the three or with the other, and may end without
+ending the daemon.
+
+- `appearance.rs` serves the Midgard mode and accent color to other toolkits. With
+  `mode = "auto"` it must never serve a color scheme: Midgard reads that value from the
+  same portal, so its own answer would come back as the system's.
+- `wallpaper.rs` runs `swaybg`. The thread that starts a `swaybg` must live as long as
+  the module, because the kernel stops the `swaybg` when that thread ends.
 
 ### Failure severity order (binding — the rule everything else in this file serves)
 
@@ -129,9 +136,10 @@ panics inside a `tokio::spawn` without taking the process down, or a Wayland
 connection that goes quietly dead without the daemon noticing, is worse than a crash:
 it *looks* running. The death of a task of any of the three concerns (`sleep`, `idle`,
 `inhibit`) should kill the process, not strand a half-alive daemon limping along missing
-one of them. `appearance` is the opposite case: its thread may end, with one warning, and
-the daemon goes on, because colors are no reason to leave the session unguarded even for
-a restart. The no-panic rule covers its code all the same.
+one of them. `appearance` and `wallpaper` are the opposite case: their threads may end,
+and the daemon goes on, because colors and a wallpaper are no reason to leave the session
+unguarded even for a restart. The no-panic rule covers their code all the same. Keep
+Cargo's default `panic = "unwind"`: with `"abort"`, a panic in either would end the daemon.
 
 ## The sudo rule (binding)
 

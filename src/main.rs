@@ -172,7 +172,8 @@ fn run() -> ExitCode {
 ///   means racing the release of the inhibitor fd against the process going
 ///   away, i.e. logind seeing a delay lock that outlives the daemon.
 /// - **A task that returns on its own is fatal** — see the `select!` below.
-///   `modules::appearance` is the exception, and is not a task here at all.
+///   `modules::appearance` and `modules::wallpaper` are the exceptions, and are
+///   not tasks here at all.
 async fn async_main(config: SessionConfig) -> ExitCode {
     tracing::info!("vordr: starting");
 
@@ -216,10 +217,12 @@ async fn async_main(config: SessionConfig) -> ExitCode {
     tasks.spawn(modules::inhibit::run(inhibit_tx, shutdown_rx.clone()));
 
     // Last, and deliberately not in `tasks`: the mode and accent color for
-    // other toolkits. It has a thread and a runtime of its own, so whatever
-    // becomes of it, the `select!` below never hears of it, and the shutdown
-    // does not wait for it. It holds nothing that needs a release.
+    // other toolkits, and the wallpaper. Each has a thread and a runtime of its
+    // own, so whatever becomes of it, the `select!` below never hears of it, and
+    // the shutdown does not wait for it. Neither holds anything that needs a
+    // release: the kernel stops `swaybg` when the wallpaper's thread is gone.
     modules::appearance::start();
+    modules::wallpaper::start();
 
     // Teaching note (Stage 4): a module task returning *before* shutdown was
     // requested is a fatal condition, not a quiet one. `CLAUDE.md`'s

@@ -20,8 +20,10 @@ one state machine. `vordr` is also installed under the alias
    shim exists for any other compositor and as defense in depth.
 
 Beside these, it tells apps of other toolkits the Midgard mode and accent
-color: see [Light, dark and accent color](#light-dark-and-accent-color-in-other-apps).
-That part runs on its own, and a problem in it never affects the three above.
+color, and it can show the desktop wallpaper: see
+[Light, dark and accent color](#light-dark-and-accent-color-in-other-apps) and
+[Wallpaper](#wallpaper). Those parts run on their own, and a problem in them never
+affects the three above.
 
 This daemon has no UI and draws nothing — see
 [`PLAN.md`](PLAN.md) for the full design rationale and
@@ -289,8 +291,9 @@ started as `midgard-lockscreen`.
 ## Configuration — `[session]` in `~/.config/midgard/config.toml`
 
 All Midgard apps share one settings file, and each app has its own table in
-it. This daemon reads `[session]`. The table is entirely optional; every knob
-has a built-in default; the file is read once at startup (no live reload — a
+it. This daemon reads `[session]`, and the shared
+[`[wallpaper]`](#wallpaper) table. `[session]` is entirely optional; every knob
+has a built-in default; it is read once at startup (no live reload — a
 `systemctl --user restart` is cheap enough that live-reload isn't worth the
 complexity).
 
@@ -376,6 +379,48 @@ that holds a `config.toml`. Set `RUST_LOG=debug` for more
 detail; `RUST_LOG` unset defaults `--check-config` to `warn`-level output
 (quieter than the real daemon's `info` default, since this is a
 human-facing command meant to show only the config plus its complaints).
+
+## Wallpaper
+
+The daemon can show your desktop wallpaper. It starts `swaybg` with the image
+from the `[wallpaper]` table, which all Midgard apps share:
+
+```bash
+sudo pacman -S --asdeps swaybg
+```
+
+```toml
+# ~/.config/midgard/config.toml
+[wallpaper]
+path = "~/Pictures/beach.jpg" # absolute, or starting with ~/
+```
+
+**Remove your own `swaybg` line** when you set `path`, or two of them run. In
+`~/.config/niri/config.kdl` it looks like this:
+
+```kdl
+spawn-at-startup "swaybg" "-i" "/home/ada/Pictures/beach.jpg" "-m" "fill"
+```
+
+Without a `path` the daemon starts no `swaybg`, and your own line works as
+before. The daemon never stops a `swaybg` that it did not start.
+
+- The image is scaled to fill every screen, and cut off where the shape
+  differs. Screens that you plug in later get it too.
+- A changed `path` shows within a few seconds, without a new login or a
+  restart. The old image stays under the new one for 10 seconds, so for that
+  time two `swaybg` processes run.
+- New content in the same file does not show until the `path` changes or the
+  daemon restarts.
+- If `swaybg` is not installed, the image is missing or `config.toml` has a
+  mistake, the journal gets one warning and the wallpaper stays as it is. After
+  you put a missing image in place or install `swaybg`, change `path` or run
+  `systemctl --user restart midgard-session`.
+- A file that is not an image gives a black screen, because `swaybg` does not
+  report it. Its message is in the journal.
+- If `swaybg` ends by itself, it is started again up to 5 times, with longer
+  waits in between.
+- A problem with the wallpaper never affects idle, sleep or locking.
 
 ## Retiring the lock screen's interim session wiring
 

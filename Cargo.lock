@@ -326,9 +326,11 @@ name = "midgard-config"
 version = "2.5.0"
 source = "git+https://github.com/JorDunn/libmidgard?tag=libmidgard-v2.5.0#25cb5d6d7a7c62d684714eef36573ed16763b7eb"
 dependencies = [
+ "inotify",
  "midgard-theme",
  "serde",
  "thiserror",
+ "tokio",
  "toml",
 ]
 
@@ -825,6 +827,7 @@ dependencies = [
  "inotify",
  "midgard-config",
  "midgard-theme",
+ "rustix",
  "serde",
  "tokio",
  "tracing",
