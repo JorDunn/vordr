@@ -99,11 +99,26 @@ midgard-theme = { git = "https://github.com/JorDunn/libmidgard", tag = "libmidga
 # machine for nothing. The version is the one that both of those use. Without
 # its `stream` feature, because tokio's `AsyncFd` waits for the events.
 inotify = { version = "0.11", default-features = false }
-# One system call: tell the kernel to stop our `swaybg` when this daemon dies,
-# however it dies (`modules/wallpaper.rs`). Already in the tree through `zbus`
+# Decodes the wallpaper for the login screen and encodes the copy, in a process of
+# its own (`modules/login_wallpaper/convert.rs`). Survey, 2026-12-27.
+#   - `image` (MIT or Apache-2.0) — chosen. Pure Rust, reads the orientation of a
+#     photo, and the greeter reads the copy with the same crate. Only the three
+#     formats that the greeter takes, and without `rayon`: threads would take
+#     more of the limited memory.
+#   - `zune-jpeg`, `png` and `image-webp` by themselves: what `image` uses here
+#     too, but scaling, turning and encoding would be ours to write.
+#   - `magick` or another program: a large package that not everybody has.
+image = { version = "0.25", default-features = false, features = [
+    "jpeg",
+    "png",
+    "webp",
+] }
+# System calls that `std` does not have: tell the kernel to stop a child when
+# this daemon dies, however it dies (`modules/child.rs`), and limit the process
+# that decodes an image (`modules/login_wallpaper/convert.rs`). Already in the tree through `zbus`
 # and `wayland-client`. Alternatives: `libc`, where the call itself is `unsafe`
 # too, or the `setpriv` program, which would hide a missing `swaybg`.
-rustix = { version = "1", features = ["process"] }
+rustix = { version = "1", features = ["fs", "process"] }
 # `midgard-config` hands the table to a type that implements
 # `serde::Deserialize`. `config.rs` writes that trait by hand, so no `derive`
 # feature: a derived type fails as a whole on one bad value, which would throw

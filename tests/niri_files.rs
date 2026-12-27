@@ -60,6 +60,7 @@ impl Daemon {
             .env("MIDGARD_CONFIG_DIR", folder.join("midgard"))
             .env("XDG_CONFIG_DIRS", folder.join("etc"))
             .env("XDG_DATA_DIRS", folder.join("share"))
+            .env("VORDR_LOGIN_WALLPAPERS_DIR", folder.join("shared"))
             .env("DBUS_SYSTEM_BUS_ADDRESS", &nowhere)
             .env("DBUS_SESSION_BUS_ADDRESS", &nowhere)
             .stdin(Stdio::null())

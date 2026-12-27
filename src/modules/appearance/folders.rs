@@ -7,7 +7,7 @@
 //! This is `libmidgard`'s `live/folders.rs` (tag 2.5.0). That crate brings in
 //! iced, so this daemon cannot depend on it, and `midgard-config` has its own
 //! private copy too. If `midgard-theme` ever offers a watcher, use that and
-//! delete this file.
+//! delete this file. Only [`concerned`] and [`drain`] at the end are our own.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -15,6 +15,7 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use inotify::{Event, EventMask, Inotify, WatchDescriptor, WatchMask, Watches};
+use tokio::io::unix::AsyncFd;
 
 /// A limit on the paths looked at for one file, so that symbolic links that
 /// go in circles end. Linux itself gives up after 40 links.
@@ -154,5 +155,36 @@ fn follow(path: &Path, seen: &mut HashSet<PathBuf>, places: &mut Vec<(PathBuf, O
     }
     if let Ok(target) = path.read_link() {
         follow(&folder.join(target), seen, places);
+    }
+}
+
+/// Room for many events: one is 16 bytes and a file name.
+const BUFFER: usize = 4096;
+
+/// Wait for events, and say whether any was about the files.
+pub async fn concerned(inotify: &mut AsyncFd<Inotify>, folders: &Folders) -> io::Result<bool> {
+    let mut buffer = [0; BUFFER];
+    let mut ready = inotify.readable_mut().await?;
+    let read = ready.try_io(|fd| {
+        let mut events = fd.get_mut().read_events(&mut buffer)?;
+        Ok(events.any(|event| folders.concerns(&event)))
+    });
+    match read {
+        Ok(Err(e)) if e.kind() == ErrorKind::Interrupted => Ok(false),
+        Ok(read) => read,
+        Err(_would_block) => Ok(false),
+    }
+}
+
+/// Drop the events that are waiting. The read that follows answers them all.
+pub fn drain(inotify: &mut Inotify) -> io::Result<()> {
+    let mut buffer = [0; BUFFER];
+    loop {
+        match inotify.read_events(&mut buffer) {
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(()),
+            Err(e) => return Err(e),
+        }
     }
 }
