@@ -249,14 +249,15 @@ impl Target {
     }
 
     fn current(&self) -> io::Result<Current> {
+        // Midgard never makes a link, so it is the user's, even if it leads to
+        // a file that Midgard wrote, or nowhere.
+        if self.path.is_symlink() {
+            return Ok(Current::Foreign);
+        }
         match fs::read(&self.path) {
             Ok(content) if content.starts_with(MARK.as_bytes()) => Ok(Current::Ours(content)),
             Ok(_) => Ok(Current::Foreign),
-            // A link that leads nowhere is there all the same.
-            Err(e) if e.kind() == ErrorKind::NotFound => match self.path.is_symlink() {
-                true => Ok(Current::Foreign),
-                false => Ok(Current::Nothing),
-            },
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(Current::Nothing),
             Err(e) => Err(e),
         }
     }

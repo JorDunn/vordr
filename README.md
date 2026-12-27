@@ -471,7 +471,9 @@ lists every key in these tables.
   `midgard-theme export niri`, the daemon renames it to `midgard.kdl.bak` once and
   writes its own file. The same holds for `midgard-outputs.kdl`. One warning in the
   journal names both files. An older backup is never overwritten: the next one is
-  `midgard.kdl.bak.1`. You no longer need to run the export command.
+  `midgard.kdl.bak.1`. You no longer need to run the export command. A symbolic
+  link with one of these names is renamed in the same way, and the file it leads to
+  is not changed.
 - **Changes apply at once.** A new setting, theme or mode rewrites the file, and
   niri loads it. With `mode = "auto"` the system's color scheme decides, as for
   [other apps](#light-dark-and-accent-color-in-other-apps).

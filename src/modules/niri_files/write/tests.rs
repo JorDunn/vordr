@@ -344,6 +344,27 @@ async fn a_link_is_kept_as_the_backup_and_its_target_is_not_changed() {
     assert!(folder.read(MAIN_FILE).starts_with(MARK));
 }
 
+/// Midgard never makes a link, so somebody else did, whatever it leads to.
+#[tokio::test]
+async fn a_link_to_a_file_of_midgard_is_kept_as_the_backup_too() {
+    let (log, _guard) = Log::capture();
+    let folder = Folder::new("link-to-ours");
+    let ours = format!("{MARK}\n// from another machine\n");
+    fs::create_dir(folder.path("dotfiles")).unwrap();
+    fs::write(folder.path("dotfiles/midgard.kdl"), &ours).unwrap();
+    std::os::unix::fs::symlink("dotfiles/midgard.kdl", folder.path(MAIN_FILE)).unwrap();
+
+    folder
+        .target()
+        .update(document(3, 0), &Fake::default())
+        .await;
+
+    assert_eq!(folder.read("dotfiles/midgard.kdl"), ours);
+    assert!(folder.path("midgard.kdl.bak").is_symlink());
+    assert!(!folder.path(MAIN_FILE).is_symlink());
+    assert_eq!(log.warnings().len(), 1, "{:#?}", log.warnings());
+}
+
 #[tokio::test]
 async fn a_folder_in_the_way_gives_one_warning() {
     let (log, _guard) = Log::capture();
