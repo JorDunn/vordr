@@ -66,14 +66,14 @@ impl Folders {
     /// watches, until a look finds nothing new. From then on, every change
     /// gives an event.
     ///
-    /// Returns the first folder that could not be watched, and why. The
-    /// others are watched all the same.
-    pub fn arm(&mut self, files: &[PathBuf]) -> Option<(PathBuf, io::Error)> {
-        let mut refused = None;
+    /// Returns the folders that could not be watched, and why, a folder once
+    /// for each name wanted in it. The others are watched all the same.
+    pub fn arm(&mut self, files: &[PathBuf]) -> Vec<(PathBuf, io::Error)> {
+        let mut refused = Vec::new();
         for _ in 0..MAX_LOOKS {
             let mut found = Names::new();
             let mut vanished = false;
-            refused = None;
+            refused.clear();
             for (folder, name) in places(files) {
                 match self.watches.add(&folder, mask()) {
                     Ok(watch) => {
@@ -86,7 +86,7 @@ impl Folders {
                         vanished = true;
                     }
                     Err(e) => {
-                        refused.get_or_insert((folder, e));
+                        refused.push((folder, e));
                     }
                 }
             }

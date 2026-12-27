@@ -17,7 +17,7 @@ use midgard_theme::{
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
 use tokio::sync::mpsc;
-use tracing::{debug, warn};
+use tracing::warn;
 
 use super::Event;
 use super::folders::Folders;
@@ -38,6 +38,9 @@ const HALF_SAVED_LIMIT: Duration = Duration::from_secs(3);
 #[derive(Debug)]
 struct Look {
     themed: Themed,
+    /// `theme.toml` was understood (or there is none), so the mode in `themed`
+    /// is the user's, even when the theme itself cannot be loaded.
+    mode_known: bool,
     /// Why `themed` is not what the user asked for but a fallback.
     error: Option<String>,
     /// `theme.toml` may be half saved: look again after this time.
@@ -48,6 +51,7 @@ struct Look {
 
 fn look(env: &Env) -> Look {
     let (selection, error, again) = read_selection(env);
+    let mode_known = error.is_none();
     let catalog = Catalog::discover_in(env);
     // Without a system scheme here: `Policy` decides with it.
     let load = |mode| {
@@ -65,6 +69,7 @@ fn look(env: &Env) -> Look {
             light_accent: accent(&load(Preference::Fixed(Mode::Light)).theme),
             dark_accent: accent(&load(Preference::Fixed(Mode::Dark)).theme),
         },
+        mode_known,
         error: error.or(default.error.map(|e| e.to_string())),
         again,
         files: files(env, &catalog, &selection.theme),
@@ -143,17 +148,21 @@ fn files(env: &Env, catalog: &Catalog, theme: &str) -> Vec<PathBuf> {
 
 /// Place the watches, then read. The order matters: a change made after the
 /// watches are placed gives an event, and one made before is in what is read.
-/// The files to watch depend on what the files say, hence the loop.
-fn arm_and_look(env: &Env, folders: &mut Option<Folders>, files: &mut Vec<PathBuf>) -> Look {
+/// The files to watch depend on what the files say, hence the loop. Also
+/// returns the folders that could not be watched.
+fn arm_and_look(
+    env: &Env,
+    folders: &mut Option<Folders>,
+    files: &mut Vec<PathBuf>,
+) -> (Look, Vec<(PathBuf, io::Error)>) {
+    let mut refused = Vec::new();
     loop {
-        if let Some(folders) = folders
-            && let Some((folder, error)) = folders.arm(files)
-        {
-            debug!(folder = %folder.display(), %error, "vordr: cannot watch a theme folder");
+        if let Some(folders) = folders {
+            refused = folders.arm(files);
         }
         let look = look(env);
         if look.files == *files {
-            return look;
+            return (look, refused);
         }
         files.clone_from(&look.files);
     }
@@ -163,9 +172,10 @@ fn arm_and_look(env: &Env, folders: &mut Option<Folders>, files: &mut Vec<PathBu
 /// when the files cannot be followed (after a warning), or when nobody
 /// listens any more. The first theme is sent in every case.
 ///
-/// A theme that cannot be loaded gives one warning. The last good one then
-/// stays in force, as in Midgard's own apps; at the start it is the fallback
-/// that they take too.
+/// A theme that cannot be loaded gives one warning. The colors of the last good
+/// one then stay in force, as in Midgard's own apps; at the start it is the
+/// fallback that they take too. A new mode in a `theme.toml` that can be read
+/// still takes effect. A folder that cannot be watched gives one warning.
 pub async fn follow(env: Env, out: mpsc::Sender<Event>) {
     if let Err(error) = try_follow(env, &out).await {
         warn!(
@@ -191,17 +201,31 @@ async fn try_follow(env: Env, out: &mpsc::Sender<Event>) -> io::Result<()> {
     let mut sent: Option<Themed> = None;
     let mut last_error: Option<String> = None;
     let mut doubt: Option<Instant> = None;
+    // Each one is named once, though the watches are placed again and again.
+    let mut unwatched = HashSet::new();
     loop {
         // The values move into the blocking task and come back out of it: the
         // task may outlive this function, so it cannot borrow them.
         let look;
+        let refused;
         let env = env.clone();
-        (look, folders, files) = tokio::task::spawn_blocking(move || {
-            let look = arm_and_look(&env, &mut folders, &mut files);
-            (look, folders, files)
+        ((look, refused), folders, files) = tokio::task::spawn_blocking(move || {
+            let armed = arm_and_look(&env, &mut folders, &mut files);
+            (armed, folders, files)
         })
         .await
         .map_err(io::Error::other)?;
+
+        for (folder, error) in refused {
+            if unwatched.insert(folder.clone()) {
+                warn!(
+                    folder = %folder.display(),
+                    %error,
+                    "vordr: cannot watch a theme folder — a change in it is not seen until \
+                     something else in the theme files changes, or until the next login"
+                );
+            }
+        }
 
         if let Some(wait) = look.again
             && doubt.get_or_insert_with(Instant::now).elapsed() < HALF_SAVED_LIMIT
@@ -220,11 +244,22 @@ async fn try_follow(env: Env, out: &mpsc::Sender<Event>) -> io::Result<()> {
                  good one, or get the default"
             );
         }
-        let usable = look.error.is_none() || sent.is_none();
+        let next = match sent {
+            // The colors stay; the mode is the user's if it could be read.
+            Some(good) if look.error.is_some() => Themed {
+                mode: if look.mode_known {
+                    look.themed.mode
+                } else {
+                    good.mode
+                },
+                ..good
+            },
+            _ => look.themed,
+        };
         last_error = look.error;
-        if usable && sent != Some(look.themed) {
-            sent = Some(look.themed);
-            if out.send(Event::Theme(look.themed)).await.is_err() {
+        if sent != Some(next) {
+            sent = Some(next);
+            if out.send(Event::Theme(next)).await.is_err() {
                 return Ok(());
             }
         }
@@ -275,6 +310,7 @@ fn drain(inotify: &mut Inotify) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modules::logged::Log;
     use std::path::Path;
 
     /// A folder of its own for one test, deleted at the end.
@@ -460,5 +496,64 @@ mod tests {
             .unwrap();
         assert!(matches!(first, Some(Event::Theme(t)) if t.mode == Preference::Auto));
         following.abort();
+    }
+
+    /// The next theme that is sent.
+    async fn next_theme(rx: &mut mpsc::Receiver<Event>) -> Themed {
+        match tokio::time::timeout(Duration::from_secs(5), rx.recv()).await {
+            Ok(Some(Event::Theme(themed))) => themed,
+            other => panic!("no theme: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_mode_takes_effect_while_the_theme_cannot_be_loaded() {
+        let home = Home::new("theme-broken-mode");
+        home.write("theme.toml", "theme = \"classic\"\nmode = \"dark\"\n");
+        let (tx, mut rx) = mpsc::channel(8);
+        let following = tokio::spawn(follow(home.env(), tx));
+        let good = next_theme(&mut rx).await;
+
+        home.write("theme.toml", "theme = \"gone\"\nmode = \"light\"\n");
+        let switched = Themed {
+            mode: Preference::Fixed(Mode::Light),
+            ..good
+        };
+        // The colors stay those of the last good theme.
+        assert_eq!(next_theme(&mut rx).await, switched);
+
+        home.write("theme.toml", "theme = \"gone\"\nmode = \"auto\"\n");
+        assert_eq!(next_theme(&mut rx).await.mode, Preference::Auto);
+        following.abort();
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_cannot_be_watched_gives_one_warning() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (log, _guard) = Log::capture();
+        let home = Home::new("theme-unwatched");
+        home.write("theme.toml", "mode = \"dark\"\n");
+        let locked = home.0.join("etc/midgard");
+        std::fs::create_dir_all(&locked).unwrap();
+        let mode = |mode| std::fs::set_permissions(&locked, PermissionsExt::from_mode(mode));
+        mode(0o000).unwrap();
+        let (tx, mut rx) = mpsc::channel(8);
+        let following = tokio::spawn(follow(home.env(), tx));
+        next_theme(&mut rx).await;
+        // Each change places the watches again.
+        for text in ["mode = \"light\"\n", "mode = \"dark\"\n"] {
+            home.write("theme.toml", text);
+            next_theme(&mut rx).await;
+        }
+        following.abort();
+        mode(0o700).unwrap();
+
+        let warnings = log.warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:#?}");
+        assert!(
+            warnings[0].contains(&locked.display().to_string()),
+            "{warnings:#?}"
+        );
     }
 }
