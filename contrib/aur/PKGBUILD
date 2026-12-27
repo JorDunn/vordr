@@ -34,7 +34,8 @@ license=('MIT OR Apache-2.0')
 #     Without it the request is refused, and the machine can go to sleep
 #     before the screen locks. No other dependency here pulls it in.
 #   xdg-desktop-portal-gtk — answers the file dialog, access and notification
-#     portals in the routing file below. The GNOME backend is optional: it is a
+#     portals in the routing file below, and gives the system's color scheme
+#     when the Midgard mode is `auto`. The GNOME backend is optional: it is a
 #     lot of software, and only screen sharing needs it.
 depends=('gcc-libs' 'glibc' 'gleipnir' 'niri' 'polkit' 'xdg-desktop-portal-gtk')
 optdepends=('xdg-desktop-portal-gnome: screen sharing')
@@ -95,6 +96,9 @@ package() {
   # niri owns the /usr/share copy of this name. /etc/xdg comes before it.
   install -Dm644 contrib/portal/niri-portals.conf \
     "$pkgdir/etc/xdg/xdg-desktop-portal/niri-portals.conf"
+  # The mode and accent color for other toolkits, which the routing file names.
+  install -Dm644 contrib/portal/midgard-appearance.portal \
+    "$pkgdir/usr/share/xdg-desktop-portal/portals/midgard-appearance.portal"
   install -Dm644 LICENSE-MIT "$pkgdir/usr/share/licenses/$pkgname/LICENSE-MIT"
   install -Dm644 LICENSE-APACHE "$pkgdir/usr/share/licenses/$pkgname/LICENSE-APACHE"
 }

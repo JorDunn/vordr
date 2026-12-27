@@ -17,7 +17,12 @@
 //! cookie-bookkeeping machine (`inhibit::InhibitStore`) plus a conditional
 //! D-Bus name claim, feeding `idle`'s inhibit-active `watch` channel and
 //! never touching `sleep` at all (inhibits gate idle only, per Architecture).
+//!
+//! `appearance` is not one of the three. It tells other toolkits the Midgard
+//! mode and accent color, on a thread of its own, and nothing that happens to
+//! it reaches the other modules.
 
+pub mod appearance;
 pub mod idle;
 pub mod inhibit;
 pub mod sleep;

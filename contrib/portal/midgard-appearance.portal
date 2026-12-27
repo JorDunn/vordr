@@ -1,0 +1,6 @@
+# Tells xdg-desktop-portal about the backend that vordr serves: the Midgard
+# light or dark mode and accent color, for apps of other toolkits. The routing
+# in niri-portals.conf names it by this file's name.
+[portal]
+DBusName=io.nodetwo.Midgard.Appearance1
+Interfaces=org.freedesktop.impl.portal.Settings;
