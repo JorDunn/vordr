@@ -35,7 +35,11 @@ pub mod wallpaper;
 #[cfg(test)]
 pub(crate) mod logged {
     use std::io;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    use tracing::level_filters::LevelFilter;
+    use tracing::subscriber::Interest;
+    use tracing::{Dispatch, Event, Metadata, Subscriber, span};
 
     #[derive(Clone, Default)]
     pub(crate) struct Log(Arc<Mutex<Vec<u8>>>);
@@ -43,6 +47,9 @@ pub(crate) mod logged {
     impl Log {
         /// Catches what this thread logs for as long as the guard lives.
         pub(crate) fn capture() -> (Log, tracing::subscriber::DefaultGuard) {
+            static ASK_EACH_TIME: OnceLock<Dispatch> = OnceLock::new();
+            ASK_EACH_TIME.get_or_init(|| Dispatch::new(AskEachTime));
+
             let log = Log::default();
             let writer = log.clone();
             let subscriber = tracing_subscriber::fmt()
@@ -60,6 +67,46 @@ pub(crate) mod logged {
         }
     }
 
+    /// Keeps `tracing` from deciding for all threads that nobody wants a log line.
+    ///
+    /// Teaching note: `tracing` remembers for each `warn!` in the code whether
+    /// anybody wants it, once for the whole process. While there is only one
+    /// subscriber, it asks the thread that gets to that `warn!` first. Tests run
+    /// side by side, so that can be a thread that captures nothing: the answer is
+    /// "never", and the test that does capture misses its warning.
+    ///
+    /// With this second subscriber, which is never dropped, `tracing` asks all
+    /// subscribers instead of the thread, and this one always says "sometimes":
+    /// ask the thread's own subscriber each time. It must be there before the
+    /// first capture. Until then the highest level is "off", which it does not
+    /// change, so nothing can have been remembered yet.
+    struct AskEachTime;
+
+    impl Subscriber for AskEachTime {
+        fn register_callsite(&self, _: &'static Metadata<'static>) -> Interest {
+            Interest::sometimes()
+        }
+
+        fn max_level_hint(&self) -> Option<LevelFilter> {
+            Some(LevelFilter::OFF)
+        }
+
+        // No thread uses this subscriber, so the rest is never called.
+        fn enabled(&self, _: &Metadata<'_>) -> bool {
+            false
+        }
+
+        fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
+            span::Id::from_u64(1)
+        }
+
+        fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+        fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+        fn event(&self, _: &Event<'_>) {}
+        fn enter(&self, _: &span::Id) {}
+        fn exit(&self, _: &span::Id) {}
+    }
+
     impl io::Write for Log {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
             self.0.lock().unwrap().extend_from_slice(bytes);
@@ -69,5 +116,16 @@ pub(crate) mod logged {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
+    }
+    /// Tests run side by side, and most of them capture nothing.
+    #[test]
+    fn a_warning_is_caught_although_another_thread_gave_it_first() {
+        fn give() {
+            tracing::warn!("given by two threads");
+        }
+        let (log, _guard) = Log::capture();
+        std::thread::spawn(give).join().unwrap();
+        give();
+        assert_eq!(log.warnings().len(), 1);
     }
 }
