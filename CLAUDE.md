@@ -14,7 +14,7 @@ compositor: **niri** (`ext-idle-notify-v1` for idle, logind for sleep/lock).
 **This daemon has no UI and, uniquely among Saola components, no `libmidgard`
 (formerly `saola-theme`) dependency** — it never draws anything. From that
 repository it uses only `midgard-config` and `midgard-theme`, which read the shared
-settings file and pull in no iced. Full context and the decisions behind this
+settings and theme files and pull in no iced. Full context and the decisions behind this
 crate live in this repo's `PLAN.md` — its **Architecture** section is binding and
 every stage subagent must read it before making changes; this file is the second
 required read.
@@ -46,6 +46,7 @@ src/
 ├── config.rs                # [session] in config.toml: timeouts, locker command, toggles
 └── modules/
     ├── mod.rs
+    ├── appearance.rs         # mode and accent color for other toolkits (settings portal)
     ├── sleep.rs              # Stage 4 — logind: inhibitor, PrepareForSleep, Lock signal
     ├── idle.rs               # Stage 5 — ext-idle-notify-v1 policy engine
     ├── inhibit.rs            # Stage 6 — org.freedesktop.ScreenSaver shim
@@ -67,9 +68,16 @@ only job is reassembling the shared state):
    actions. Inhibits gate **idle only, never the before-sleep lock** — a lid close
    mid-movie must still lock.
 
-`wallpaper.rs` is not a fourth concern. It is a convenience that must never stop,
-delay or crash the three above: it has its own thread and runtime, shares nothing
-with them, and its end does not end the daemon.
+`appearance.rs` and `wallpaper.rs` are not a fourth and fifth concern. They are
+conveniences that must never stop, delay or crash the three above. Each has a thread and
+runtime of its own, shares nothing with the three or with the other, and may end without
+ending the daemon.
+
+- `appearance.rs` serves the Midgard mode and accent color to other toolkits. With
+  `mode = "auto"` it must never serve a color scheme: Midgard reads that value from the
+  same portal, so its own answer would come back as the system's.
+- `wallpaper.rs` runs `swaybg`. The thread that starts a `swaybg` must live as long as
+  the module, because the kernel stops the `swaybg` when that thread ends.
 
 ### Failure severity order (binding — the rule everything else in this file serves)
 
@@ -126,11 +134,12 @@ fire again, and nothing on screen says so. Systemd's `Restart=on-failure` (Stage
 covers a clean process death, but only if the death is prompt and total — a task that
 panics inside a `tokio::spawn` without taking the process down, or a Wayland
 connection that goes quietly dead without the daemon noticing, is worse than a crash:
-it *looks* running. The death of any of the three concerns' tasks (`sleep`, `idle`,
-`inhibit`) should kill the process, not strand a half-alive daemon limping along
-missing one of them. `wallpaper` is the opposite case: its thread may end, and the
-daemon must go on, because a missing wallpaper is no reason to leave the session
-unguarded even for a restart. The ban on panics covers it all the same.
+it *looks* running. The death of a task of any of the three concerns (`sleep`, `idle`,
+`inhibit`) should kill the process, not strand a half-alive daemon limping along missing
+one of them. `appearance` and `wallpaper` are the opposite case: their threads may end,
+and the daemon goes on, because colors and a wallpaper are no reason to leave the session
+unguarded even for a restart. The no-panic rule covers their code all the same. Keep
+Cargo's default `panic = "unwind"`: with `"abort"`, a panic in either would end the daemon.
 
 ## The sudo rule (binding)
 
@@ -213,8 +222,9 @@ dropped connection or a wrong shell cannot suspend the host:
     is hand-walked (a hand-written serde `Visitor`, no derive), so one bad knob warns by
     name and degrades alone — a derived deserializer would fail the whole table at
     once. `lock-before-sleep` is `true` on every path except a well-formed `false`,
-    which the severity order demands. `midgard-theme` is a direct dependency only for
-    `paths::config_dir`; its tag moves together with `midgard-config`'s.
+    which the severity order demands. `midgard-theme` is a direct dependency for
+    `paths::config_dir` and for the theme that `appearance.rs` reads; its tag moves
+    together with `midgard-config`'s.
   - **Logging: `tracing` + `tracing-subscriber`, not the siblings' `eprintln!`.**
     Both siblings are interactive iced apps with someone watching the screen, where
     a bare `eprintln!` is one line among others a person just saw happen. This is a

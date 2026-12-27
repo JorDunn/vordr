@@ -11,7 +11,8 @@
 //!   small tokio runtime of its own. A disk that hangs blocks only this module.
 //! - It is not in `main.rs`'s `JoinSet`, whose rule is "a task that ends takes
 //!   the daemon down". A thread that ends, or panics, ends alone: the user has
-//!   no wallpaper and is still protected.
+//!   no wallpaper and is still protected. For a panic this needs Cargo's default
+//!   `panic = "unwind"`; with `"abort"` it would end the daemon.
 //! - It gets nothing from the other modules and gives them nothing.
 //!
 //! # How `swaybg` ends when the daemon does (teaching note)

@@ -18,10 +18,12 @@
 //! D-Bus name claim, feeding `idle`'s inhibit-active `watch` channel and
 //! never touching `sleep` at all (inhibits gate idle only, per Architecture).
 //!
-//! `wallpaper` is the odd one out: a convenience, not one of the three
-//! concerns. It runs `swaybg` on a thread of its own, is handed nothing from
-//! the other modules, and may fail without taking the daemon down.
+//! `appearance` and `wallpaper` are not among the three. The first tells other
+//! toolkits the Midgard mode and accent color, the second runs `swaybg`. Each
+//! has a thread of its own, is handed nothing by the other modules, and may fail
+//! without taking the daemon down.
 
+pub mod appearance;
 pub mod idle;
 pub mod inhibit;
 pub mod sleep;

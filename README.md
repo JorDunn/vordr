@@ -19,6 +19,12 @@ one state machine. `vordr` is also installed under the alias
    runs inert, because niri already implements this interface itself; the
    shim exists for any other compositor and as defense in depth.
 
+Beside these, it tells apps of other toolkits the Midgard mode and accent
+color, and it can show the desktop wallpaper: see
+[Light, dark and accent color](#light-dark-and-accent-color-in-other-apps) and
+[Wallpaper](#wallpaper). Those parts run on their own, and a problem in them never
+affects the three above.
+
 This daemon has no UI and draws nothing — see
 [`PLAN.md`](PLAN.md) for the full design rationale and
 [`CLAUDE.md`](CLAUDE.md) for the binding engineering rules (no `panic!`/
@@ -159,6 +165,7 @@ which decides which portal backend answers each request:
 | File dialog | GTK |
 | Access, notification | GTK |
 | Secret | `gnome-keyring`, when installed |
+| Settings (light or dark, accent color) | this daemon first, then GNOME and GTK |
 | Screen sharing and all others | GNOME when installed, otherwise GTK where it can |
 
 The file takes precedence over niri's own file in
@@ -190,16 +197,55 @@ single requests in the lower files.
 
 A manual install does not add the routing file, and needs
 `xdg-desktop-portal-gtk` installed. From the repository, copy the file to your
-own configuration and restart the portal:
+own configuration, tell the portal about this daemon, and restart the portal:
 
 ```bash
 mkdir -p ~/.config/xdg-desktop-portal
 cp --update=none contrib/portal/niri-portals.conf ~/.config/xdg-desktop-portal/
+install -Dm644 contrib/portal/midgard-appearance.portal \
+    ~/.local/share/xdg-desktop-portal/portals/midgard-appearance.portal
 systemctl --user restart xdg-desktop-portal
 ```
 
 The copy does not overwrite an existing file. If you already have one, add the
 lines from `contrib/portal/niri-portals.conf` to it by hand.
+
+## Light, dark and accent color in other apps
+
+GTK, Qt and Electron apps ask the settings portal whether to be light or dark,
+and for an accent color. This daemon answers with the mode and the theme from
+`~/.config/midgard/theme.toml`. A change reaches running apps at once. An app
+follows only as far as its toolkit does: many ignore the accent color.
+
+The accent color is the theme's `interaction.active` color in windows. In the
+Index theme that is black in light mode and off-white in dark mode.
+
+**One place decides the color scheme, and the mode says which:**
+
+| `mode` in `theme.toml` | What decides | Who answers the portal |
+|---|---|---|
+| `"light"` or `"dark"` | `theme.toml` | this daemon |
+| `"auto"` | the GSettings key `org.gnome.desktop.interface color-scheme` | the GNOME or GTK backend |
+
+With `"auto"`, Midgard follows the system, so this daemon gives no color scheme
+of its own. Otherwise Midgard would follow its own answer. It still gives the
+accent color, for the mode that the system asks for.
+
+This daemon never writes the GSettings key. Midgard apps do, when you switch to
+light or dark, and they write the same mode as in `theme.toml`. If another
+program changes the key while the mode is `"light"` or `"dark"`, running apps
+may switch for about a second, until this daemon repeats the Midgard mode.
+
+If apps do not follow, check these:
+
+- `xdg-desktop-portal` was started before the package was installed or upgraded.
+  Log out and in, or run `systemctl --user restart xdg-desktop-portal`.
+- A `default=` or `Settings=` line in your own
+  `~/.config/xdg-desktop-portal/niri-portals.conf` is tried first. Add
+  `org.freedesktop.impl.portal.Settings=midgard-appearance;gnome;gtk;` there.
+- A theme that cannot be loaded, or a missing portal, gives a warning in
+  `journalctl --user -u midgard-session -p warning`. Apps keep the last good
+  theme, or get the default one.
 
 ## Upgrading from saola-session
 
@@ -649,7 +695,7 @@ any future release on real hardware.
   `contrib/systemd/saola-panel.service` as this daemon's unit-file template.
 - [libmidgard](https://github.com/JorDunn/libmidgard) — the design system
   every other Saola component depends on. This daemon has no UI and uses only
-  the crates there that find and read the shared `config.toml`.
+  the crates there that find and read the shared `config.toml` and the themes.
 
 ## License
 
