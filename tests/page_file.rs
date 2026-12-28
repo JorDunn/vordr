@@ -17,12 +17,14 @@ fn ivaldi_accepts_the_page_file() {
     let scratch = std::env::temp_dir().join(format!("vordr-page-{}", std::process::id()));
 
     // `check-page` reads no user settings. The scratch `HOME` keeps that true
-    // whatever a later version does.
+    // whatever a later version does. `PATH` stays, because the child's is the
+    // one that `ivaldi` is looked up on.
     let result = Command::new(program)
         .arg("check-page")
         .arg(&page)
         .env_clear()
         .env("HOME", &scratch)
+        .envs(std::env::var_os("PATH").map(|path| ("PATH", path)))
         .output();
 
     let output = match result {
