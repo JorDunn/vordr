@@ -6,7 +6,7 @@ type: Task
 # docs/DISPATCH.md (for example NodeTwo/2), so a task filed here lands on the
 # product's board. GitHub adds it only when the person filing has write
 # access to that board.
-projects: ["JorDunn/2"]
+projects: ["MidgardDesktop/1"]
 body:
   - type: textarea
     id: goal

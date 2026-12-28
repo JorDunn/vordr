@@ -2,7 +2,7 @@
 //!
 //! `Wallpaper::login_screen_image` says which image that is; this module has no
 //! rule of its own for it. The copy goes to this user's folder in
-//! `/var/lib/midgard-wallpapers`. `docs/ARCHITECTURE.md` in JorDunn/modgud,
+//! `/var/lib/midgard-wallpapers`. `docs/ARCHITECTURE.md` in MidgardDesktop/modgud,
 //! "Login wallpapers", is the contract for that folder.
 //!
 //! - [`convert`] makes the new image, in a process of its own.

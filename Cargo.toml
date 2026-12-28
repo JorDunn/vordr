@@ -87,7 +87,7 @@ wayland-client = "0.31"
 #     SQLite is compiled.
 #   - It is not on crates.io, hence the git tag. The repository also holds the
 #     design system, but these two crates pull in no iced and no UI.
-midgard-config = { git = "https://github.com/JorDunn/libmidgard", tag = "libmidgard-v2.6.0", version = "2.6.0", features = [
+midgard-config = { git = "https://github.com/MidgardDesktop/libmidgard", tag = "libmidgard-v2.6.0", version = "2.6.0", features = [
     "watch",
 ] }
 # Three uses: `paths::config_dir` names the new file in the warning about an old
@@ -95,7 +95,7 @@ midgard-config = { git = "https://github.com/JorDunn/libmidgard", tag = "libmidg
 # other toolkits, and `modules/niri_files` writes the theme's niri look. It is plain data, with no GUI code. `midgard-config` depends
 # on it but does not export it. The two tags must move together, so that Cargo
 # builds one copy.
-midgard-theme = { git = "https://github.com/JorDunn/libmidgard", tag = "libmidgard-v2.6.0", version = "2.6.0" }
+midgard-theme = { git = "https://github.com/MidgardDesktop/libmidgard", tag = "libmidgard-v2.6.0", version = "2.6.0" }
 # Tells `modules/appearance` when a theme file changes. `midgard-config` follows
 # only `config.toml`, and the watcher for `theme.toml` is in `libmidgard`, which
 # brings in iced. Alternative: look at the files on a timer, which wakes the

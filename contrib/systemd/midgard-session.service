@@ -11,7 +11,7 @@
 
 [Unit]
 Description=Midgard session daemon (vordr) — idle, sleep and lock wiring
-Documentation=https://github.com/JorDunn/vordr
+Documentation=https://github.com/MidgardDesktop/vordr
 # Ordered against the compositor that actually provides the Wayland socket
 # and imports WAYLAND_DISPLAY into the user manager's environment, not just
 # against a target that merely correlates with that having happened

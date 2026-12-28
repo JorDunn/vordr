@@ -397,7 +397,7 @@ dependencies = [
 [[package]]
 name = "midgard-config"
 version = "2.6.0"
-source = "git+https://github.com/JorDunn/libmidgard?tag=libmidgard-v2.6.0#159fa8019f1fbb9523c76ddb3649b962dc1f5941"
+source = "git+https://github.com/MidgardDesktop/libmidgard?tag=libmidgard-v2.6.0#159fa8019f1fbb9523c76ddb3649b962dc1f5941"
 dependencies = [
  "inotify",
  "midgard-theme",
@@ -410,7 +410,7 @@ dependencies = [
 [[package]]
 name = "midgard-theme"
 version = "2.6.0"
-source = "git+https://github.com/JorDunn/libmidgard?tag=libmidgard-v2.6.0#159fa8019f1fbb9523c76ddb3649b962dc1f5941"
+source = "git+https://github.com/MidgardDesktop/libmidgard?tag=libmidgard-v2.6.0#159fa8019f1fbb9523c76ddb3649b962dc1f5941"
 dependencies = [
  "serde",
  "thiserror",
