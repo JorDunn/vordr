@@ -5,8 +5,8 @@ lives in the `github-orchestrator` skill; keep only this repo's facts here.
 
 ## Board
 
--   Owner: JorDunn
--   Project: 2
+-   Owner: MidgardDesktop
+-   Project: 1
 -   Repo: MidgardDesktop/vordr
 -   Promotion: epic
 -   Waiting: #10
