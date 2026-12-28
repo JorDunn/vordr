@@ -100,6 +100,10 @@ package() {
   # The mode and accent color for other toolkits, which the routing file names.
   install -Dm644 contrib/portal/midgard-appearance.portal \
     "$pkgdir/usr/share/xdg-desktop-portal/portals/midgard-appearance.portal"
+  # The page that the settings app, ivaldi, draws for this daemon. The daemon
+  # works without that app, so it is not a dependency.
+  install -Dm644 contrib/pages/session.toml \
+    "$pkgdir/usr/share/midgard/pages/session.toml"
   install -Dm644 LICENSE-MIT "$pkgdir/usr/share/licenses/$pkgname/LICENSE-MIT"
   install -Dm644 LICENSE-APACHE "$pkgdir/usr/share/licenses/$pkgname/LICENSE-APACHE"
 }

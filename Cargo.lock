@@ -974,6 +974,7 @@ dependencies = [
  "rustix",
  "serde",
  "tokio",
+ "toml",
  "tracing",
  "tracing-subscriber",
  "wayland-client",

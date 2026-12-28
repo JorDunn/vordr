@@ -1,0 +1,58 @@
+# The page that ivaldi, the Midgard settings app, draws for this daemon. The
+# format is docs/PAGE-FORMAT.md in MidgardDesktop/ivaldi. The package installs
+# the file as /usr/share/midgard/pages/session.toml.
+#
+# The keys, defaults and limits are those of src/config.rs, whose tests read
+# this file. Check it with `ivaldi check-page contrib/pages/session.toml`.
+schema = 1
+title = "Lock and idle"
+table = "session"
+help = """\
+    These settings are read once, at start. To apply a change, run \
+    "systemctl --user restart midgard-session.service", or log out and in."""
+keywords = ["session", "lock screen", "suspend", "sleep", "screen off", "monitor", "timeout"]
+
+[[section]]
+title = "When idle"
+help = "An app can hold these off, for example while it plays a video."
+
+[[section.control]]
+type = "integer"
+key = "idle.lock-after-secs"
+label = "Lock the screen after"
+help = "Time without input."
+unit = "seconds"
+min = 1
+step = 60
+unset-label = "Never"
+
+[[section.control]]
+type = "integer"
+key = "idle.power-off-after-secs"
+label = "Turn the monitors off after"
+help = "Time without input. This alone does not lock the screen."
+unit = "seconds"
+min = 1
+step = 60
+unset-label = "Never"
+
+[[section]]
+title = "Locking"
+
+[[section.control]]
+type = "toggle"
+key = "lock-before-sleep"
+label = "Lock before the computer sleeps"
+help = """\
+    When off, the computer can wake up unlocked. "loginctl lock-session" \
+    still locks the screen."""
+default = true
+
+[[section.control]]
+type = "text"
+key = "locker"
+label = "Lock screen command"
+help = """\
+    The program and its arguments, separated by spaces. No shell runs it, so \
+    quotes and ~ do not work. If it cannot start, the screen does not lock."""
+default = "midgard-lockscreen"

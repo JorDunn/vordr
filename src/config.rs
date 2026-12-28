@@ -740,4 +740,134 @@ mod tests {
         assert_eq!(dir(Some(""), Some(""), home), from_home);
         assert_eq!(dir(None, None, None), None);
     }
+
+    /// The page that `ivaldi`, the Midgard settings app, draws from. The
+    /// package installs it; these tests keep it true to this module.
+    const PAGE: &str = include_str!("../contrib/pages/session.toml");
+
+    /// One `[[section.control]]` of [`PAGE`].
+    type Control = toml::Table;
+
+    fn page() -> toml::Table {
+        PAGE.parse().expect("the page file is TOML")
+    }
+
+    fn controls() -> Vec<Control> {
+        let page = page();
+        let sections = page.get("section").and_then(toml::Value::as_array);
+        sections
+            .into_iter()
+            .flatten()
+            .filter_map(|section| section.get("control")?.as_array())
+            .flatten()
+            .filter_map(|control| control.as_table().cloned())
+            .collect()
+    }
+
+    fn text<'a>(table: &'a toml::Table, name: &str) -> &'a str {
+        table
+            .get(name)
+            .and_then(toml::Value::as_str)
+            .unwrap_or_default()
+    }
+
+    fn control(key: &str) -> Control {
+        controls()
+            .into_iter()
+            .find(|control| text(control, "key") == key)
+            .unwrap_or_else(|| panic!("the page has no control for {key}"))
+    }
+
+    /// The settings from a file that holds `values`, each under the key that the
+    /// page gives its control, as `ivaldi` saves them.
+    fn load_saved(values: &[(&str, toml::Value)]) -> (SessionConfig, Vec<String>) {
+        let table = text(&page(), "table").to_string();
+        let mut file = format!("[{table}]\n");
+        // TOML reads a dotted key as a nested table.
+        for (key, value) in values {
+            file.push_str(&format!("{key} = {value}\n"));
+        }
+        load(file)
+    }
+
+    #[test]
+    fn the_page_offers_each_setting_once() {
+        let mut keys: Vec<String> = controls()
+            .iter()
+            .map(|control| text(control, "key").to_string())
+            .collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "idle.lock-after-secs",
+                "idle.power-off-after-secs",
+                "lock-before-sleep",
+                "locker",
+            ]
+        );
+    }
+
+    /// A value saved by each control must reach the setting. The destructuring
+    /// stops compiling when a setting is added, so that the page gets it too.
+    #[test]
+    fn what_the_page_saves_is_what_the_daemon_reads() {
+        let (config, warnings) = load_saved(&[
+            ("locker", "swaylock".into()),
+            ("lock-before-sleep", false.into()),
+            ("idle.lock-after-secs", 300.into()),
+            ("idle.power-off-after-secs", 600.into()),
+        ]);
+        assert_eq!(warnings, Vec::<String>::new());
+        let SessionConfig {
+            idle:
+                IdleConfig {
+                    lock_after,
+                    power_off_after,
+                },
+            locker,
+            lock_before_sleep,
+        } = config;
+        assert_eq!(lock_after, Some(Duration::from_secs(300)));
+        assert_eq!(power_off_after, Some(Duration::from_secs(600)));
+        assert_eq!(locker, "swaylock");
+        assert!(!lock_before_sleep);
+    }
+
+    #[test]
+    fn the_defaults_of_the_page_are_the_daemons_own() {
+        let defaults = SessionConfig::default();
+        assert_eq!(
+            control("locker").get("default"),
+            Some(&defaults.locker.into())
+        );
+        assert_eq!(
+            control("lock-before-sleep").get("default"),
+            Some(&defaults.lock_before_sleep.into())
+        );
+    }
+
+    /// Unset is how an idle action is off, so the page must not give these a
+    /// default, and the lowest number it takes is the lowest the daemon takes.
+    #[test]
+    fn an_idle_timeout_can_be_left_off() {
+        for key in ["idle.lock-after-secs", "idle.power-off-after-secs"] {
+            let control = control(key);
+            assert_eq!(control.get("default"), None, "{key}");
+            assert_eq!(text(&control, "unset-label"), "Never", "{key}");
+            assert_eq!(control.get("min"), Some(&1.into()), "{key}");
+            assert_eq!(control.get("max"), None, "{key}");
+
+            assert_eq!(load_saved(&[(key, 1.into())]).1.len(), 0, "{key}");
+            assert_eq!(load_saved(&[(key, 0.into())]).1.len(), 1, "{key}");
+        }
+    }
+
+    /// The daemon reads the file once, at start.
+    #[test]
+    fn the_page_says_when_a_change_takes_effect() {
+        let page = page();
+        let help = text(&page, "help");
+        assert!(help.contains("midgard-session.service"), "{help:?}");
+    }
 }

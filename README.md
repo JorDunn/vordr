@@ -84,6 +84,14 @@ install -Dm644 contrib/systemd/midgard-session.service \
     ~/.config/systemd/user/midgard-session.service
 ```
 
+To change the settings in the Midgard settings app, also install the page
+file (see [In the settings app](#in-the-settings-app)):
+
+```bash
+install -Dm644 contrib/pages/session.toml \
+    ~/.local/share/midgard/pages/session.toml
+```
+
 A manual install also needs the portal routing file: see
 [Screen sharing and file dialogs](#screen-sharing-and-file-dialogs).
 
@@ -352,6 +360,20 @@ One bad value gets a warning that names the file and the setting, and only that
 setting falls back to its default. A syntax error anywhere in `config.toml`, also in another
 app's table, makes the whole file unreadable: the daemon then warns with the
 file and the line, and uses the defaults for every setting.
+
+### In the settings app
+
+The Midgard settings app, [`ivaldi`](https://github.com/MidgardDesktop/ivaldi),
+has a page for these settings, **Lock and idle**. It draws the page from
+[`contrib/pages/session.toml`](contrib/pages/session.toml), which the package
+installs in `/usr/share/midgard/pages`. The daemon does not need `ivaldi`.
+
+The page saves a change to `config.toml` at once, and the daemon reads it at its
+next start. To apply it, run
+`systemctl --user restart midgard-session.service`, or log out and in.
+
+A test checks the page file with `ivaldi check-page` when `ivaldi` is installed.
+To use a build that is not, set `IVALDI` to its path before `cargo test`.
 
 ### Moving an old `session.toml`
 
