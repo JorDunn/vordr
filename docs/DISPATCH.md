@@ -5,9 +5,9 @@ lives in the `github-orchestrator` skill; keep only this repo's facts here.
 
 ## Board
 
--   Owner: JorDunn
--   Project: 2
--   Repo: JorDunn/vordr
+-   Owner: MidgardDesktop
+-   Project: 1
+-   Repo: MidgardDesktop/vordr
 -   Promotion: epic
 -   Waiting: #10
 
@@ -74,7 +74,7 @@ complete. -->
 
 | Repo               | Path                           | Worked by          |
 | ------------------ | ------------------------------ | ------------------ |
-| `JorDunn/gleipnir` | `~/Developer/saola-lockscreen` | `saola-lockscreen` |
+| `MidgardDesktop/gleipnir` | `~/Developer/saola-lockscreen` | `saola-lockscreen` |
 
 ## Release notes
 

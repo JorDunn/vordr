@@ -16,6 +16,7 @@ mod modules;
 use std::process::ExitCode;
 
 use config::SessionConfig;
+use modules::login_wallpaper::convert;
 
 /// The daemon's whole command-line surface. Deliberately hand-rolled rather
 /// than pulling in a flag-parsing crate (`clap` and friends) — two
@@ -30,11 +31,15 @@ enum Cli {
     /// `--version` (or `-V`): print the crate version and exit. No config
     /// load, no logging setup, no runtime — as cheap as this binary gets.
     Version,
-    /// `--check-config`: load `session.toml` exactly as the real daemon
+    /// `--check-config`: load the `[session]` table exactly as the real daemon
     /// would, print the resolved [`SessionConfig`], and exit. Stage 8's
     /// README points operators at this for validating a config edit
     /// without restarting the `systemd --user` unit.
     CheckConfig,
+    /// `--convert-login-wallpaper`: not for people. The daemon starts its own
+    /// program with it to decode an image in a separate process, and none of the
+    /// daemon's own work is ever started there (`login_wallpaper/convert.rs`).
+    ConvertLoginWallpaper,
     /// Anything else: not a crash, just a usage error on stderr and a
     /// non-zero exit — a typo'd flag must never silently fall through to
     /// `Run` and start the daemon with defaults the operator didn't ask
@@ -45,13 +50,14 @@ enum Cli {
 impl Cli {
     /// Parses the arguments *after* the program name (`main` passes
     /// `std::env::args().skip(1)`). Only the first argument is inspected —
-    /// this daemon has exactly two flags and neither takes a value, so
+    /// this daemon has three flags and none takes a value, so
     /// there is nothing further to parse.
     fn parse<I: Iterator<Item = String>>(mut args: I) -> Self {
         match args.next() {
             None => Cli::Run,
             Some(arg) if arg == "--version" || arg == "-V" => Cli::Version,
             Some(arg) if arg == "--check-config" => Cli::CheckConfig,
+            Some(arg) if arg == convert::FLAG => Cli::ConvertLoginWallpaper,
             Some(arg) => Cli::Unrecognized(arg),
         }
     }
@@ -76,6 +82,7 @@ impl Cli {
 fn main() -> ExitCode {
     match Cli::parse(std::env::args().skip(1)) {
         Cli::Run => run(),
+        Cli::ConvertLoginWallpaper => convert::run(),
         Cli::Version => {
             println!("vordr {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
@@ -172,6 +179,8 @@ fn run() -> ExitCode {
 ///   means racing the release of the inhibitor fd against the process going
 ///   away, i.e. logind seeing a delay lock that outlives the daemon.
 /// - **A task that returns on its own is fatal** — see the `select!` below.
+///   `modules::appearance`, `modules::niri_files` and the wallpaper modules are
+///   the exceptions, and are not tasks here at all.
 async fn async_main(config: SessionConfig) -> ExitCode {
     tracing::info!("vordr: starting");
 
@@ -213,6 +222,19 @@ async fn async_main(config: SessionConfig) -> ExitCode {
         shutdown_rx.clone(),
     ));
     tasks.spawn(modules::inhibit::run(inhibit_tx, shutdown_rx.clone()));
+
+    // Last, and deliberately not in `tasks`: the mode and accent color for
+    // other toolkits, the wallpaper, its copy for the login screen, and the niri
+    // files. Each has a thread and a runtime of its own, so whatever becomes of
+    // it, the `select!` below never hears of it, and the shutdown does not wait
+    // for it. None holds anything that needs a release: the kernel stops `swaybg`
+    // and an image conversion when the thread that started it is gone, and files
+    // are put in place in one step.
+    modules::appearance::start();
+    let wallpaper = modules::wallpaper_settings::start();
+    modules::wallpaper::start(wallpaper.clone());
+    modules::login_wallpaper::start(wallpaper);
+    modules::niri_files::start();
 
     // Teaching note (Stage 4): a module task returning *before* shutdown was
     // requested is a fatal condition, not a quiet one. `CLAUDE.md`'s
@@ -339,7 +361,12 @@ fn init_tracing(default_level: &str) {
     let filter =
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_level));
 
-    tracing_subscriber::fmt().with_env_filter(filter).init();
+    // Standard error, so that `--check-config` has only the settings on
+    // standard output. The default of `fmt` is standard output.
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .init();
 }
 
 #[cfg(test)]
@@ -365,6 +392,14 @@ mod tests {
         assert_eq!(
             Cli::parse(std::iter::once("--check-config".to_string())),
             Cli::CheckConfig
+        );
+    }
+
+    #[test]
+    fn the_flag_for_a_conversion_never_starts_the_daemon() {
+        assert_eq!(
+            Cli::parse(std::iter::once(convert::FLAG.to_string())),
+            Cli::ConvertLoginWallpaper
         );
     }
 

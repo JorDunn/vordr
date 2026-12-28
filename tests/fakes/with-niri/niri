@@ -1,0 +1,7 @@
+#!/bin/sh
+# Stands in for niri in tests/niri_files.rs: knows only `niri validate -c FILE`,
+# and refuses a file that has a key called Foo in it.
+[ "$#" = 3 ] && [ "$1 $2" = "validate -c" ] || exit 2
+if /usr/bin/grep -q Foo "$3"; then
+    exit 1
+fi

@@ -1,18 +1,20 @@
 # vordr — agent instructions
 
 Idle, sleep and lock wiring for Saola, a Linux desktop environment built in Rust.
-The repository, program and package are `vordr` (https://github.com/JorDunn/vordr),
+The repository, program and package are `vordr` (https://github.com/MidgardDesktop/vordr),
 with the alias `midgard-session`; the app was called `saola-session` before. It
 starts the lock screen by its alias, `midgard-lockscreen` (package `gleipnir`).
-Closest sibling and convention source: [saola-lockscreen](https://github.com/JorDunn/saola-lockscreen)
+Closest sibling and convention source: [saola-lockscreen](https://github.com/MidgardDesktop/gleipnir)
 (the session locker this daemon spawns, now package `gleipnir`) — this file is
 derived from its `CLAUDE.md`.
 Repo-layout conventions (`rust-toolchain.toml`, `rustfmt.toml`, dual MIT/Apache
-license) come from [saola-panel](https://github.com/JorDunn/saola-panel). Target
+license) come from [saola-panel](https://github.com/MidgardDesktop/hlidskjalf). Target
 compositor: **niri** (`ext-idle-notify-v1` for idle, logind for sleep/lock).
 
-**This daemon has no UI and, uniquely among Saola components, no `saola-theme`
-dependency** — it never draws anything. Full context and the decisions behind this
+**This daemon has no UI and, uniquely among Saola components, no `libmidgard`
+(formerly `saola-theme`) dependency** — it never draws anything. From that
+repository it uses only `midgard-config` and `midgard-theme`, which read the shared
+settings and theme files and pull in no iced. Full context and the decisions behind this
 crate live in this repo's `PLAN.md` — its **Architecture** section is binding and
 every stage subagent must read it before making changes; this file is the second
 required read.
@@ -41,12 +43,17 @@ lockscreen's layout:
 ```
 src/
 ├── main.rs                 # tokio event loop: wires modules, owns shutdown
-├── config.rs                # session.toml: timeouts, locker command, toggles
+├── config.rs                # [session] in config.toml: timeouts, locker command, toggles
 └── modules/
     ├── mod.rs
+    ├── appearance.rs         # mode and accent color for other toolkits (settings portal)
     ├── sleep.rs              # Stage 4 — logind: inhibitor, PrepareForSleep, Lock signal
     ├── idle.rs               # Stage 5 — ext-idle-notify-v1 policy engine
-    └── inhibit.rs            # Stage 6 — org.freedesktop.ScreenSaver shim
+    ├── inhibit.rs            # Stage 6 — org.freedesktop.ScreenSaver shim
+    ├── login_wallpaper.rs    # copies an image for the login screen
+    ├── niri_files.rs         # writes the two niri include files that Midgard owns
+    ├── wallpaper.rs          # runs swaybg for the shared [wallpaper] table
+    └── wallpaper_settings.rs # follows that table for the two wallpaper modules
 ```
 
 One daemon, one binary, unifying three concerns that share one state machine — the
@@ -63,6 +70,38 @@ only job is reassembling the shared state):
    freedesktop way (Firefox video is the canonical case) actually suppress idle
    actions. Inhibits gate **idle only, never the before-sleep lock** — a lid close
    mid-movie must still lock.
+
+`appearance.rs`, `wallpaper.rs`, `login_wallpaper.rs` and `niri_files.rs` are not further
+concerns. They are conveniences that must never stop, delay or crash the three above. Each
+has a thread and runtime of its own, shares no state with the three or with the others, and
+may end without ending the daemon. The one thing shared is the channel with the `[wallpaper]`
+settings: `wallpaper_settings.rs` fills it on a thread of its own, so neither wallpaper module
+needs the other.
+
+- `appearance.rs` serves the Midgard mode and accent color to other toolkits. With
+  `mode = "auto"` it must never serve a color scheme: Midgard reads that value from the
+  same portal, so its own answer would come back as the system's.
+- `wallpaper.rs` runs `swaybg`. The thread that starts a `swaybg` must live as long as
+  the module, because the kernel stops the `swaybg` when that thread ends.
+- `login_wallpaper.rs` copies the image that `Wallpaper::login_screen_image` names to
+  `/var/lib/midgard-wallpapers/<uid>/wallpaper`, under the contract "Login wallpapers" in
+  `docs/ARCHITECTURE.md` of MidgardDesktop/modgud. **An image is never decoded in the daemon's own
+  process**: a failed allocation aborts, and `catch_unwind` does not help. The daemon starts
+  itself with `--convert-login-wallpaper`, and that process sets hard limits on its memory,
+  time and output before it reads a byte (`login_wallpaper/convert.rs`). After an update of
+  `image` or a decoder, measure the memory again. **Every call that asks the disk about the
+  image goes through `login_wallpaper/disk.rs`**: on a network mount that hangs it never
+  returns, and the module must still notice that sharing was turned off. **Every run and
+  test of the daemon needs a scratch folder in `VORDR_LOGIN_WALLPAPERS_DIR`**, or it writes
+  to and deletes from the real one, and no inherited `MIDGARD_STATE_DIR` or `XDG_STATE_HOME`.
+- `niri_files.rs` writes `midgard-outputs.kdl` and `midgard.kdl` into the user's niri
+  folder, and no other file there except a backup of a file that Midgard did not write.
+  Text from `config.toml` must go through `quote` in `niri_files/render.rs`: unescaped, it
+  could add a key binding that runs a program. Nothing is put in place that
+  `niri validate` has not accepted. **Every run and test of the daemon needs a scratch
+  `HOME`, `XDG_CONFIG_HOME` and `MIDGARD_CONFIG_DIR`, and no inherited `NIRI_CONFIG`**, or it
+  writes to the real niri config. It uses the theme follower and the mode rule in
+  `appearance/`, with file watches and a bus connection of its own.
 
 ### Failure severity order (binding — the rule everything else in this file serves)
 
@@ -119,8 +158,13 @@ fire again, and nothing on screen says so. Systemd's `Restart=on-failure` (Stage
 covers a clean process death, but only if the death is prompt and total — a task that
 panics inside a `tokio::spawn` without taking the process down, or a Wayland
 connection that goes quietly dead without the daemon noticing, is worse than a crash:
-it *looks* running. Every module's task death should kill the process, not strand a
-half-alive daemon limping along missing one of its three concerns.
+it *looks* running. The death of a task of any of the three concerns (`sleep`, `idle`,
+`inhibit`) should kill the process, not strand a half-alive daemon limping along missing
+one of them. `appearance`, `wallpaper`, `wallpaper_settings`, `login_wallpaper` and
+`niri_files` are the opposite case: their threads may end, and the daemon goes on, because
+colors, a wallpaper and niri settings are no reason to leave the session unguarded even for a
+restart. The no-panic rule covers their code all the same. Keep
+Cargo's default `panic = "unwind"`: with `"abort"`, a panic in one of them would end the daemon.
 
 ## The sudo rule (binding)
 
@@ -128,9 +172,12 @@ half-alive daemon limping along missing one of its three concerns.
 root.** This daemon is user-level throughout (`systemd --user`, the session D-Bus,
 `ext-idle-notify-v1` as the logged-in user) — root should never be needed anywhere in
 it; if a stage thinks it needs `sudo`, that is a design smell to flag, not a command
-to run. The one system-level artifact this repo produces, `contrib/systemd/
-midgard-session.service` (Stage 8), is a *user* unit — its own install instructions are
-`systemctl --user enable --now`, never anything under `/etc`.
+to run. The package (`contrib/aur/PKGBUILD`) does install files for the whole system:
+the unit and its enablement link under `/usr/lib/systemd/user/`, the portal routing file
+in `/etc/xdg/xdg-desktop-portal/` and the `.portal` file under
+`/usr/share/xdg-desktop-portal/`. Only the maintainer installs it. `contrib/systemd/
+midgard-session.service` (Stage 8) is a *user* unit — a manual install puts it in the
+user's own folders and uses `systemctl --user`, never anything under `/etc`.
 
 ## The nested-niri testing rule (binding, with this repo's logind caveat)
 
@@ -196,19 +243,16 @@ dropped connection or a wrong shell cannot suspend the host:
     directly (not just read off docs): with those features, the types resolve at
     `wayland_protocols::ext::idle_notify::v1::client::{ext_idle_notifier_v1::
     ExtIdleNotifierV1, ext_idle_notification_v1::ExtIdleNotificationV1}`.
-  - **`toml = "0.9"` (2026-09-07 amendment — replaces Stage 1's `kdl = "6.7.1"`).**
-    Stage 1 picked KDL to match the siblings, and that was right then. The family
-    has since moved to TOML — `saola-capture` first (2026-08-08), then
-    `saola-greeter` (13137ec, 2026-09-07) and `saola-notifications`, with
-    `saola-panel` and `saola-lockscreen` migrating in parallel — so the same
-    "one config format across the family" argument now points at TOML. Pinned to
-    the `0.9` line, not the newer `1.x`, because every sibling is: this daemon
-    has no `saola-theme` dependency to unify with, so the pin buys one version
-    line across the family rather than a smaller tree here. The parse style does
-    not change: `toml::Table` is hand-walked (no serde derive), so one bad knob
-    warns by name and degrades alone — a derived deserializer would fail the
-    whole document at once, `lock-before-sleep` included, which the severity
-    order forbids. Not `toml_edit`: this module never writes the file.
+  - **Settings: `midgard-config` (2026-12-26 amendment — replaces the `toml = "0.9"`
+    this crate used for its own `session.toml`).** Every Midgard app reads one table of
+    the shared `config.toml`; ours is `[session]`. The crate owns the path rules and the
+    TOML parsing, so this repo has neither. The parse style does not change: the table
+    is hand-walked (a hand-written serde `Visitor`, no derive), so one bad knob warns by
+    name and degrades alone — a derived deserializer would fail the whole table at
+    once. `lock-before-sleep` is `true` on every path except a well-formed `false`,
+    which the severity order demands. `midgard-theme` is a direct dependency for
+    `paths::config_dir` and for the theme that `appearance.rs` reads; its tag moves
+    together with `midgard-config`'s.
   - **Logging: `tracing` + `tracing-subscriber`, not the siblings' `eprintln!`.**
     Both siblings are interactive iced apps with someone watching the screen, where
     a bare `eprintln!` is one line among others a person just saw happen. This is a
@@ -218,4 +262,4 @@ dropped connection or a wrong shell cannot suspend the host:
     `tracing-subscriber`'s `fmt` layer writes to stderr (systemd already journals
     that for every unit — no `tracing-journald` direct-socket dependency needed);
     `env-filter` gives `RUST_LOG`-driven verbosity without a recompile.
-  - **No `iced`, no `saola-theme`** — this crate has no UI (Architecture, above).
+  - **No `iced`, no `libmidgard`** — this crate has no UI (Architecture, above).
