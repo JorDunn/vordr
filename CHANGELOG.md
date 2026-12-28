@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0](https://github.com/MidgardDesktop/vordr/compare/v0.3.1...v0.4.0) - 2026-12-28
+
+### Added
+
+- add a settings page for the lock and idle settings ([#33](https://github.com/MidgardDesktop/vordr/pull/33))
+- *(wallpaper)* copy your wallpaper for the login screen ([#28](https://github.com/MidgardDesktop/vordr/pull/28))
+- *(niri)* apply the Midgard niri settings and theme to niri ([#27](https://github.com/MidgardDesktop/vordr/pull/27))
+- *(wallpaper)* show the desktop wallpaper from the shared settings ([#24](https://github.com/MidgardDesktop/vordr/pull/24))
+- tell other toolkits the light or dark mode and accent color ([#23](https://github.com/MidgardDesktop/vordr/pull/23))
+- ship portal routing and offer the GNOME backend for screen sharing ([#21](https://github.com/MidgardDesktop/vordr/pull/21))
+
+### Changed
+
+- *(config)* [**breaking**] read the settings from the shared config.toml ([#20](https://github.com/MidgardDesktop/vordr/pull/20))
+
+### Fixed
+
+- *(wallpaper)* never leave an old image on the login screen ([#30](https://github.com/MidgardDesktop/vordr/pull/30))
+- close small gaps in warnings, logging, theme and wallpaper handling ([#26](https://github.com/MidgardDesktop/vordr/pull/26))
+
 ## [0.3.1](https://github.com/JorDunn/vordr/compare/v0.3.0...v0.3.1) - 2026-12-25
 
 ### Fixed
