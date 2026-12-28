@@ -176,3 +176,11 @@ tokio = { version = "1", default-features = false, features = [
     "macros",
     "rt",
 ] }
+
+# Reads the page file for the settings app in the tests, so that they can compare
+# it with the settings this daemon reads (`src/config.rs`). The same version as
+# `midgard-config` uses, so it adds no crate to the build.
+[dev-dependencies.toml]
+version = "0.9"
+default-features = false
+features = ["parse", "serde", "std"]
