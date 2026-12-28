@@ -1,6 +1,6 @@
 # vordr
 
-Idle, sleep and lock wiring for [Saola](https://github.com/JorDunn/saola-panel),
+Idle, sleep and lock wiring for [Saola](https://github.com/MidgardDesktop/hlidskjalf),
 a Linux desktop environment built in Rust and targeting the
 [niri](https://github.com/YaLTeR/niri) compositor. One `systemd --user`
 daemon, one binary, unifying three concerns that gate each other and share
@@ -463,7 +463,7 @@ journal gets a warning, and it tries again at the next change of the table and a
 the next start. The daemon must run for this. Without it, delete the file
 yourself: `rm /var/lib/midgard-wallpapers/$(id -u)/wallpaper`.
 
-- It needs a [Modgud](https://github.com/JorDunn/modgud) version with login
+- It needs a [Modgud](https://github.com/MidgardDesktop/modgud) version with login
   wallpapers. That creates your folder in `/var/lib/midgard-wallpapers` when you
   log in. Without the folder the journal gets one warning. After you install
   Modgud, log out and in again.
@@ -517,7 +517,7 @@ other settings, the later one wins.
 | `midgard-outputs.kdl` | The monitors, from `[displays]` |
 | `midgard.kdl` | `[input]`, `[layout]` and `[key-bindings]`, and the theme's borders, shadows, corners and colors |
 
-The [libmidgard README](https://github.com/JorDunn/libmidgard#niri-settings)
+The [libmidgard README](https://github.com/MidgardDesktop/libmidgard#niri-settings)
 lists every key in these tables.
 
 - **Do not edit the two files.** The daemon replaces them, and your changes are
@@ -604,7 +604,7 @@ repo never edits another repo's files; Jordan (or a future stage in that
 repo) applies it there.
 
 > **This directory is retired.** `vordr`
-> (https://github.com/JorDunn/vordr) now owns idle policy,
+> (https://github.com/MidgardDesktop/vordr) now owns idle policy,
 > before-sleep locking and `loginctl lock-session` as a real daemon with a
 > shared state machine across all three, replacing this directory's shell
 > script + `systemd --user` unit + `swayidle` recommendation. See
@@ -815,16 +815,16 @@ any future release on real hardware.
 
 ## Credits
 
-- [gleipnir](https://github.com/JorDunn/saola-lockscreen) — the session
+- [gleipnir](https://github.com/MidgardDesktop/gleipnir) — the session
   locker this daemon spawns as `midgard-lockscreen`, and the closest sibling and
   convention source for this repo's own `CLAUDE.md` and testing rules. Its
   `contrib/session/` directory was the interim scaffolding this package
   replaces.
-- [saola-panel](https://github.com/JorDunn/saola-panel) — source of this
+- [saola-panel](https://github.com/MidgardDesktop/hlidskjalf) — source of this
   repo's layout conventions (`rust-toolchain.toml`, `rustfmt.toml`, the dual
   MIT/Apache license, `release-plz.toml`/`CHANGELOG.md` setup) and its own
   `contrib/systemd/saola-panel.service` as this daemon's unit-file template.
-- [libmidgard](https://github.com/JorDunn/libmidgard) — the design system
+- [libmidgard](https://github.com/MidgardDesktop/libmidgard) — the design system
   every other Saola component depends on. This daemon has no UI and uses only
   the crates there that find and read the shared `config.toml` and the themes.
 

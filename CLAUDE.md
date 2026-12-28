@@ -1,14 +1,14 @@
 # vordr — agent instructions
 
 Idle, sleep and lock wiring for Saola, a Linux desktop environment built in Rust.
-The repository, program and package are `vordr` (https://github.com/JorDunn/vordr),
+The repository, program and package are `vordr` (https://github.com/MidgardDesktop/vordr),
 with the alias `midgard-session`; the app was called `saola-session` before. It
 starts the lock screen by its alias, `midgard-lockscreen` (package `gleipnir`).
-Closest sibling and convention source: [saola-lockscreen](https://github.com/JorDunn/saola-lockscreen)
+Closest sibling and convention source: [saola-lockscreen](https://github.com/MidgardDesktop/gleipnir)
 (the session locker this daemon spawns, now package `gleipnir`) — this file is
 derived from its `CLAUDE.md`.
 Repo-layout conventions (`rust-toolchain.toml`, `rustfmt.toml`, dual MIT/Apache
-license) come from [saola-panel](https://github.com/JorDunn/saola-panel). Target
+license) come from [saola-panel](https://github.com/MidgardDesktop/hlidskjalf). Target
 compositor: **niri** (`ext-idle-notify-v1` for idle, logind for sleep/lock).
 
 **This daemon has no UI and, uniquely among Saola components, no `libmidgard`
@@ -85,7 +85,7 @@ needs the other.
   the module, because the kernel stops the `swaybg` when that thread ends.
 - `login_wallpaper.rs` copies the image that `Wallpaper::login_screen_image` names to
   `/var/lib/midgard-wallpapers/<uid>/wallpaper`, under the contract "Login wallpapers" in
-  `docs/ARCHITECTURE.md` of JorDunn/modgud. **An image is never decoded in the daemon's own
+  `docs/ARCHITECTURE.md` of MidgardDesktop/modgud. **An image is never decoded in the daemon's own
   process**: a failed allocation aborts, and `catch_unwind` does not help. The daemon starts
   itself with `--convert-login-wallpaper`, and that process sets hard limits on its memory,
   time and output before it reads a byte (`login_wallpaper/convert.rs`). After an update of

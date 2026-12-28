@@ -19,7 +19,7 @@ pkgver=@PKGVER@
 pkgrel=1
 pkgdesc='Idle, sleep and lock wiring for the Midgard desktop environment (niri)'
 arch=('x86_64' 'aarch64')
-url='https://github.com/JorDunn/vordr'
+url='https://github.com/MidgardDesktop/vordr'
 license=('MIT OR Apache-2.0')
 # Lean by design (CLAUDE.md's dependency survey): zbus is pure Rust, the
 # wayland-rs client stack is pure Rust (no libwayland linkage), so the
